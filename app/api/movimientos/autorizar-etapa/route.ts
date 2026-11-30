@@ -659,17 +659,10 @@ export async function POST(req: Request) {
     }
 
     // =========================================================================
-    // ETAPA 3: PLAN_DESTINO (Departamento de la Vacante ej. Mina elige fecha/plan y notifica a Origen)
+    // ETAPA 3: PLAN_DESTINO (Departamento de la Vacante define Logística: Cuándo, A Dónde y Con Quién Dirigirse)
+    // Permite ejecutarse como 1ª firma operativa de departamento antes de RH Local y Dirección de RH
     // =========================================================================
     if (etapa === 'PLAN_DESTINO') {
-      if (reglas.regla_orden_secuencial && !bypass_lock) {
-        if (reglas.regla_requiere_jefe_rh_unidad && !post.autorizado_rh_local) {
-          return NextResponse.json({ error: '🛑 Regla Secuencial: Falta autorización del Jefe de RH Unidad.' }, { status: 400 })
-        }
-        if (reglas.regla_requiere_supt_rh_corporativo && !post.autorizado_rh_corporativo) {
-          return NextResponse.json({ error: '🛑 Regla Secuencial: Falta autorización del Superintendente de RH Corporativo.' }, { status: 400 })
-        }
-      }
 
       const encDestino = matchesEncargadoForDept(encList || [], vac?.departamento_destino || 'Mina', vac?.sub_departamento_destino)
       if (reglas.regla_bloqueo_por_usuario && encDestino && !bypass_lock) {

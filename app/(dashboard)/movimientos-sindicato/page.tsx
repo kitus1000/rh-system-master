@@ -1571,6 +1571,125 @@ export default function MovimientosSindicatoPage() {
 
   const [showFlowchartDiagram, setShowFlowchartDiagram] = useState(true)
   const [creatingExpedienteId, setCreatingExpedienteId] = useState<string | null>(null)
+  const [dominoCycleDecisionModal, setDominoCycleDecisionModal] = useState<{
+    histItem: any
+    puestoLiberado: string
+    deptoLiberado: string
+    subDeptoLiberado: string
+    esVacantePeonBase: boolean
+  } | null>(null)
+
+  // Detecta si un puesto liberado es categoría base (Peón / Ayudante General) donde ya se puede cerrar el ciclo de escalafón
+  const isPeonOrBaseCategory = (puestoRaw?: string | null) => {
+    const p = String(puestoRaw || '').toUpperCase()
+    return (
+      p.includes('PEON') ||
+      p.includes('PEÓN') ||
+      p.includes('AYUDANTE GENERAL') ||
+      p.includes('LIMPIEZA') ||
+      p.includes('OPERARIO GENERAL')
+    )
+  }
+
+  // Paso 1: Dirección de RH autoriza la vacante abierta y la publica formalmente
+  const handleAuthorizeVacanteByDireccionRH = async (vacTarget?: any) => {
+    const v = vacTarget || currentVacante
+    if (!v) return
+    setSendingEmails(true)
+    try {
+      await supabase
+        .from('movimientos_vacantes')
+        .update({
+          estatus_rh_corporativo: 'Autorizado',
+          autorizado_rh_corporativo_por: reglas.supt_rh_corporativo_nombre || actorName,
+          estatus_vacante: `Autorizada por Dirección RH • Publicada (${v.dias_convocatoria || 10} Días)`,
+        })
+        .eq('id_vacante', v.id_vacante)
+
+      await handleBroadcastVacanteToDepartments(v)
+    } catch (err: any) {
+      alert('Error autorizando publicación de vacante: ' + err.message)
+    } finally {
+      setSendingEmails(false)
+    }
+  }
+
+  // Paso 6: Decisión sobre la vacante liberada al aceptar al trabajador tras los 25 días de prueba
+  const handleConfirmDominoCycleDecision = async (mode: 'ABRIR_POSTULACION' | 'CERRAR_CICLO_PEON') => {
+    if (!dominoCycleDecisionModal) return
+    const { histItem, puestoLiberado, deptoLiberado, subDeptoLiberado } = dominoCycleDecisionModal
+    try {
+      if (mode === 'ABRIR_POSTULACION') {
+        const dominoFolio = `CONV-ESC-${new Date().getFullYear().toString().slice(-2)}-${Math.floor(100 + Math.random() * 900)}`
+        const todayStr = new Date().toISOString().split('T')[0]
+        const diasConv = Number(reglas.regla_dias_convocatoria || 10)
+        const closeDays = new Date(Date.now() + diasConv * 86400000).toISOString().split('T')[0]
+
+        const { data: domCreated } = await supabase
+          .from('movimientos_vacantes')
+          .insert([
+            {
+              folio_convocatoria: dominoFolio,
+              puesto_vacante: puestoLiberado,
+              departamento_destino: deptoLiberado,
+              sub_departamento_destino: subDeptoLiberado || deptoLiberado,
+              plazas_totales: 1,
+              plazas_ocupadas: 0,
+              origen_vacante: 'Liberada al Acreditar 25 Días de Prueba (Acreditable para Postulación)',
+              liberada_por_nombre: histItem.nombre_completo,
+              categoria_tabulador: 'Sindicalizado / Escalafón',
+              requisitos: `Vacante liberada tras aceptación definitiva de ${histItem.nombre_completo} (25 días de prueba acreditados). Pendiente de autorización de Dirección de RH para publicación.`,
+              fecha_apertura: todayStr,
+              fecha_cierre_inscripcion: closeDays,
+              dias_convocatoria: diasConv,
+              estatus_vacante: 'Pendiente Autorización Dirección RH para Publicar',
+            },
+          ])
+          .select()
+          .maybeSingle()
+
+        await supabase.from('movimientos_notificaciones_log').insert([
+          {
+            id_vacante: domCreated?.id_vacante || histItem.id_vacante || null,
+            id_postulacion: histItem.id_postulacion || null,
+            tipo_aviso: 'VACANTE_LIBERADA_POSTULACION',
+            remitente: `Seguimiento 25 Días (${actorName})`,
+            destinatarios: `RH Local (${reglas.jefe_rh_unidad_nombre}) y Dirección de RH (${reglas.supt_rh_corporativo_nombre})`,
+            asunto: `🔄 Vacante Liberada Acreditable para Postulación: ${puestoLiberado} (${deptoLiberado})`,
+            mensaje: `Al ser aceptado definitivamente ${histItem.nombre_completo} tras sus 25 días de prueba en ${histItem.puesto_asignado}, quedó liberada su plaza anterior de "${puestoLiberado}" en ${deptoLiberado}. Se abrió el folio ${dominoFolio} para autorización de Dirección de RH y nueva convocatoria de escalafón.`,
+            correo_enviado: false,
+          },
+        ])
+
+        setDominoCycleDecisionModal(null)
+        await fetchAllData()
+        alert(
+          `🔄 ¡Nueva Vacante Acreditable Abierta (${dominoFolio})!\n\nSe notificó a RH Local y Dirección de RH que el puesto "${puestoLiberado}" en ${deptoLiberado} (dejado por ${histItem.nombre_completo}) pasa a nueva convocatoria de escalafón.`
+        )
+      } else {
+        await supabase.from('movimientos_notificaciones_log').insert([
+          {
+            id_vacante: histItem.id_vacante || null,
+            id_postulacion: histItem.id_postulacion || null,
+            tipo_aviso: 'CIERRE_CICLO_VACANTE_PEON',
+            remitente: `Cierre de Ciclo Escalafón (${actorName})`,
+            destinatarios: `RH Local (${reglas.jefe_rh_unidad_nombre}) y Dirección de RH (${reglas.supt_rh_corporativo_nombre})`,
+            asunto: `🏁 Ciclo de Escalafón Cerrado (Vacante Base / Peón): ${puestoLiberado} (${deptoLiberado})`,
+            mensaje: `Tras la aceptación definitiva de ${histItem.nombre_completo} (25 días de prueba) en ${histItem.puesto_asignado}, su plaza anterior de "${puestoLiberado}" (${deptoLiberado}) fue clasificada como Categoría Base / Peón. Se cierra el ciclo de escalafón interno y se avisa a RH Local y Dirección de RH para contratación directa o cierre de cadena.`,
+            correo_enviado: false,
+          },
+        ])
+
+        setDominoCycleDecisionModal(null)
+        await fetchAllData()
+        alert(
+          `🏁 ¡Ciclo de Escalafón Cerrado Correctamente!\n\nSe notificó a RH Local (${reglas.jefe_rh_unidad_nombre}) y a Dirección de RH (${reglas.supt_rh_corporativo_nombre}) que la vacante liberada de "${puestoLiberado}" (${deptoLiberado}) es de categoría Base/Peón, por lo que concluye la cadena de escalafón.`
+        )
+      }
+    } catch (err: any) {
+      alert('Error procesando decisión de vacante liberada: ' + err.message)
+    }
+  }
 
   // Resuelve el id_empleado real de cualquier postulante (aunque se haya metido directo por nombre o ficha)
   const resolvePostulanteEmpleadoId = (post: any): string | null => {
@@ -1906,15 +2025,35 @@ export default function MovimientosSindicatoPage() {
           id_postulacion: evaluatingItem.id_postulacion || null,
           tipo_aviso: 'CALIFICACION_DEPTO',
           remitente: `Departamento ${evaluatingItem.departamento_asignado}`,
-          destinatarios: 'RH Unidad, RH Corporativo, Sindicato y Expediente',
-          asunto: `⭐ Evaluación de Estancia: ${evaluatingItem.nombre_completo} (${evalForm.calificacion}/10)`,
-          mensaje: `El departamento ${evaluatingItem.departamento_asignado} calificó a ${evaluatingItem.nombre_completo} en el puesto de ${evaluatingItem.puesto_asignado} (${dias} días de estancia) con ${evalForm.calificacion}/10 — Dictamen: ${evalForm.dictamen}.`,
+          destinatarios: 'RH Local, Dirección de RH, Sindicato y Expediente',
+          asunto: `⭐ Evaluación 25 Días: ${evaluatingItem.nombre_completo} (${evalForm.calificacion}/10) — ${evalForm.dictamen}`,
+          mensaje: `El departamento ${evaluatingItem.departamento_asignado} evaluó el seguimiento de 25 días de ${evaluatingItem.nombre_completo} en el puesto de ${evaluatingItem.puesto_asignado} (${dias} días de estancia) con ${evalForm.calificacion}/10 — Dictamen: ${evalForm.dictamen}.`,
           correo_enviado: false,
         },
       ])
 
+      const acceptedSnapshot = evaluatingItem
+      const isAcceptedFinal =
+        evalForm.dictamen === 'Aprobado Definitivo en el Puesto' ||
+        evalForm.dictamen === 'Promovido a Siguiente Categoría'
+
       setEvaluatingItem(null)
       await fetchAllData()
+
+      // Si el trabajador es ACEPTADO al concluir su prueba de 25 días: abrir modal automático para RH Local y Dirección de RH
+      // para liberar su vacante anterior y decidir si es Acreditable para Postulación o Vacante de Peón (Cerrar Ciclo)
+      if (isAcceptedFinal && acceptedSnapshot) {
+        const puestoAnt = acceptedSnapshot.puesto_origen || 'Peón General'
+        const deptoAnt = acceptedSnapshot.departamento_origen || 'Planta de Beneficio'
+        const subDeptoAnt = acceptedSnapshot.sub_departamento_origen || deptoAnt
+        setDominoCycleDecisionModal({
+          histItem: acceptedSnapshot,
+          puestoLiberado: puestoAnt,
+          deptoLiberado: deptoAnt,
+          subDeptoLiberado: subDeptoAnt,
+          esVacantePeonBase: isPeonOrBaseCategory(puestoAnt),
+        })
+      }
     } catch (err: any) {
       alert('Error guardando calificación: ' + err.message)
     }
@@ -2243,13 +2382,13 @@ export default function MovimientosSindicatoPage() {
           <div>
             <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider bg-zinc-900 text-amber-400 px-2.5 py-0.5 rounded-full">
               <Sparkles className="w-3 h-3" />
-              <span>Ruta Logística Oficial en 6 Pasos • Art. 116 C.C.T. Secc. 45 y Arts. 154–159 LFT</span>
+              <span>Ruta Logística Oficial • Autorización Dirección RH &rarr; Prelación C.C.T. &rarr; Logística y Reprogramación &rarr; Prueba 25 Días &rarr; Cierre de Ciclo</span>
             </span>
             <h2 className="text-base sm:text-lg font-black text-zinc-900 uppercase mt-1">
-              Logística Clara de Escalafón: Publicación &rarr; Antigüedad &rarr; Jerarquía RH &rarr; Departamentos &rarr; Vacante
+              Logística del Escalafón: Vacante (Vo.Bo. Dirección RH) &rarr; Prelación C.C.T. &rarr; Logística y Firmas &rarr; Prueba 25 Días &rarr; Liberación o Cierre (Peón)
             </h2>
             <p className="text-xs text-zinc-600">
-              Dirección de RH (<strong>{reglas.supt_rh_corporativo_nombre}</strong> y <strong>{reglas.jefe_rh_unidad_nombre}</strong>) y los Departamentos involucrados reciben aviso inmediato en cada etapa.
+              1° Dirección de RH (<strong>{reglas.supt_rh_corporativo_nombre}</strong>) autoriza la vacante y se publica &bull; 2° Inscripción y acomodo C.C.T. (se enteran) &bull; 3° Logística (cuándo, a dónde, con quién) + Firmas (Depto &rarr; Origen/Reprogramación &rarr; RH Local &rarr; Dirección RH) &bull; 4° Línea del Tiempo 25 Días &bull; 5° Si es aceptado, libera su vacante anterior (nueva postulación o cierre de ciclo si es Peón).
             </p>
           </div>
 
@@ -2258,11 +2397,11 @@ export default function MovimientosSindicatoPage() {
               <button
                 type="button"
                 disabled={sendingEmails}
-                onClick={() => handleBroadcastVacanteToDepartments(currentVacante)}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                onClick={() => handleAuthorizeVacanteByDireccionRH(currentVacante)}
+                className="px-3.5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 text-white font-black text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
               >
-                <Bell className="w-3.5 h-3.5" />
-                <span>📢 Avisar Vacante a Deptos y Dirección RH</span>
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>1. ✓ Autorizar Vacante (Dirección RH) y Publicar</span>
               </button>
               <button
                 type="button"
@@ -2271,7 +2410,7 @@ export default function MovimientosSindicatoPage() {
                 className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-black text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
               >
                 <Award className="w-3.5 h-3.5" />
-                <span>⚡ Inscribir Top 3 Más Antiguos (C.C.T.)</span>
+                <span>2. ⚡ Acomodo Prelación Top 3 (C.C.T.)</span>
               </button>
             </div>
           )}
@@ -2281,12 +2420,12 @@ export default function MovimientosSindicatoPage() {
           {/* PASO 1 */}
           <div
             onClick={() => setActiveTab('convocatorias')}
-            className="p-3 rounded-2xl bg-zinc-50 hover:bg-amber-50/60 border border-zinc-200 hover:border-amber-300 cursor-pointer transition-all flex flex-col justify-between gap-2"
+            className="p-3 rounded-2xl bg-zinc-50 hover:bg-indigo-50/60 border border-zinc-200 hover:border-indigo-300 cursor-pointer transition-all flex flex-col justify-between gap-2"
           >
             <div>
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-mono font-black uppercase bg-zinc-900 text-amber-400 px-2 py-0.5 rounded">
-                  PASO 1
+                <span className="text-[10px] font-mono font-black uppercase bg-indigo-700 text-white px-2 py-0.5 rounded">
+                  PASO 1 • VACANTE
                 </span>
                 <span className="text-[10px] font-black text-emerald-700">
                   {currentVacante
@@ -2294,12 +2433,12 @@ export default function MovimientosSindicatoPage() {
                     : '0 libres'}
                 </span>
               </div>
-              <p className="font-black text-zinc-900 uppercase mt-1.5">1. Abrir y Boletinar Vacante</p>
+              <p className="font-black text-zinc-900 uppercase mt-1.5">1. Abrir &rarr; Autoriza Dir. RH &rarr; Publicar</p>
               <p className="text-[11px] text-zinc-600 mt-0.5">
-                Publicación por {reglas.regla_dias_convocatoria || 10} días (Art. 116 C.C.T.) avisando a Sindicato, Dirección RH y Departamentos.
+                Se abre la vacante, <strong>Dirección de RH autoriza</strong> y después se publica el boletín por {reglas.regla_dias_convocatoria || 10} días.
               </p>
             </div>
-            <span className="text-[10px] font-black text-amber-700">Ver Convocatoria &rarr;</span>
+            <span className="text-[10px] font-black text-indigo-700">Autorizar y Publicar &rarr;</span>
           </div>
 
           {/* PASO 2 */}
@@ -2310,65 +2449,21 @@ export default function MovimientosSindicatoPage() {
             <div>
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-mono font-black uppercase bg-zinc-900 text-amber-400 px-2 py-0.5 rounded">
-                  PASO 2
+                  PASO 2 • C.C.T.
                 </span>
                 <span className="text-[10px] font-black text-amber-700">{currentPostulantes.length} inscrito(s)</span>
               </div>
-              <p className="font-black text-zinc-900 uppercase mt-1.5">2. Inscripción por Antigüedad</p>
+              <p className="font-black text-zinc-900 uppercase mt-1.5">2. Inscripción, Acomodo y Se Enteran</p>
               <p className="text-[11px] text-zinc-600 mt-0.5">
                 {currentPostulantes[0]
                   ? `#1 Prelación: ${currentPostulantes[0].nombre_completo} (${currentPostulantes[0].anos_antiguedad} años)`
-                  : 'Ordena por mayor tiempo, mismo depto y competencia C.C.T.'}
+                  : 'Se inscriben, se hace el acomodo C.C.T. por antigüedad y ahora sí se enteran todos.'}
               </p>
             </div>
-            <span className="text-[10px] font-black text-amber-700">Ver Escalafón &rarr;</span>
+            <span className="text-[10px] font-black text-amber-700">Ver Acomodo C.C.T. &rarr;</span>
           </div>
 
           {/* PASO 3 */}
-          <div
-            onClick={() => setActiveTab('autorizaciones')}
-            className="p-3 rounded-2xl bg-zinc-50 hover:bg-amber-50/60 border border-zinc-200 hover:border-amber-300 cursor-pointer transition-all flex flex-col justify-between gap-2"
-          >
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-mono font-black uppercase bg-amber-500 text-zinc-950 px-2 py-0.5 rounded">
-                  PASO 3 • 1ª FIRMA
-                </span>
-                <span className="text-[10px] font-black text-emerald-700">
-                  {currentPostulantes.filter((p) => p.autorizado_rh_local).length}/{currentPostulantes.length} OK
-                </span>
-              </div>
-              <p className="font-black text-zinc-900 uppercase mt-1.5">3. Jefe de RH Unidad</p>
-              <p className="text-[11px] text-zinc-600 mt-0.5">
-                Titular: <strong>{reglas.jefe_rh_unidad_nombre}</strong>. Valida derecho de escalafón y antigüedad.
-              </p>
-            </div>
-            <span className="text-[10px] font-black text-amber-700">Firmar 1ª Instancia &rarr;</span>
-          </div>
-
-          {/* PASO 4 */}
-          <div
-            onClick={() => setActiveTab('autorizaciones')}
-            className="p-3 rounded-2xl bg-zinc-50 hover:bg-indigo-50/60 border border-zinc-200 hover:border-indigo-300 cursor-pointer transition-all flex flex-col justify-between gap-2"
-          >
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-mono font-black uppercase bg-indigo-700 text-white px-2 py-0.5 rounded">
-                  PASO 4 • 2ª FIRMA
-                </span>
-                <span className="text-[10px] font-black text-indigo-700">
-                  {currentPostulantes.filter((p) => p.autorizado_rh_corporativo).length}/{currentPostulantes.length} OK
-                </span>
-              </div>
-              <p className="font-black text-zinc-900 uppercase mt-1.5">4. Dirección RH Corporativo</p>
-              <p className="text-[11px] text-zinc-600 mt-0.5">
-                Titular: <strong>{reglas.supt_rh_corporativo_nombre}</strong>. Autoriza ingreso a vacante y siempre está enterado.
-              </p>
-            </div>
-            <span className="text-[10px] font-black text-indigo-700">Firmar Dirección RH &rarr;</span>
-          </div>
-
-          {/* PASO 5 */}
           <div
             onClick={() => setActiveTab('autorizaciones')}
             className="p-3 rounded-2xl bg-zinc-50 hover:bg-blue-50/60 border border-zinc-200 hover:border-blue-300 cursor-pointer transition-all flex flex-col justify-between gap-2"
@@ -2376,24 +2471,68 @@ export default function MovimientosSindicatoPage() {
             <div>
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-mono font-black uppercase bg-blue-700 text-white px-2 py-0.5 rounded">
-                  PASO 5 • 3ª Y 4ª FIRMA
+                  PASO 3 • LOGÍSTICA
                 </span>
-                <span className="text-[10px] font-black text-blue-700">
-                  {currentPostulantes.filter((p) => p.seleccionado_por_destino && p.respuesta_depto_origen === 'Autorizado (Sí)').length}/
+                <span className="text-[10px] font-black text-rose-700">
+                  {currentPostulantes.filter((p) => p.respuesta_depto_origen === 'No / Reprogramar Fecha').length} reprog.
+                </span>
+              </div>
+              <p className="font-black text-zinc-900 uppercase mt-1.5">3. Logística y Origen (o Reprograma)</p>
+              <p className="text-[11px] text-zinc-600 mt-0.5">
+                Se define <strong>cuándo, a dónde y con quién dirigirse</strong>. Se fija fecha de presentación y Jefe Origen autoriza o reprograma.
+              </p>
+            </div>
+            <span className="text-[10px] font-black text-blue-700">Logística y Monitor &rarr;</span>
+          </div>
+
+          {/* PASO 4 */}
+          <div
+            onClick={() => setActiveTab('autorizaciones')}
+            className="p-3 rounded-2xl bg-zinc-50 hover:bg-amber-50/60 border border-zinc-200 hover:border-amber-300 cursor-pointer transition-all flex flex-col justify-between gap-2"
+          >
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono font-black uppercase bg-amber-500 text-zinc-950 px-2 py-0.5 rounded">
+                  PASO 4 • 3 FIRMAS
+                </span>
+                <span className="text-[10px] font-black text-emerald-700">
+                  {currentPostulantes.filter((p) => p.seleccionado_por_destino && p.autorizado_rh_local && p.autorizado_rh_corporativo).length}/
                   {currentPostulantes.length} OK
                 </span>
               </div>
-              <p className="font-black text-zinc-900 uppercase mt-1.5">5. Jefes Destino y Origen</p>
+              <p className="font-black text-zinc-900 uppercase mt-1.5">4. Depto &rarr; RH Local &rarr; Dirección RH</p>
               <p className="text-[11px] text-zinc-600 mt-0.5">
-                Destino ({currentVacante?.departamento_destino || 'Área'}) fija fecha/plan y Origen autoriza salida (SÍ/NO).
+                1° Autoriza Departamento, 2° Autoriza RH Local (<strong>{reglas.jefe_rh_unidad_nombre}</strong>) y 3° Autoriza Dirección RH.
               </p>
             </div>
-            <span className="text-[10px] font-black text-blue-700">Coordinar Jefaturas &rarr;</span>
+            <span className="text-[10px] font-black text-amber-700">Firmar Cadena &rarr;</span>
+          </div>
+
+          {/* PASO 5 */}
+          <div
+            onClick={() => setActiveTab('historial')}
+            className="p-3 rounded-2xl bg-zinc-50 hover:bg-purple-50/60 border border-zinc-200 hover:border-purple-300 cursor-pointer transition-all flex flex-col justify-between gap-2"
+          >
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono font-black uppercase bg-purple-700 text-white px-2 py-0.5 rounded">
+                  PASO 5 • 25 DÍAS
+                </span>
+                <span className="text-[10px] font-black text-purple-700">
+                  {historial.filter((h) => h.activo_en_puesto).length} en prueba
+                </span>
+              </div>
+              <p className="font-black text-zinc-900 uppercase mt-1.5">5. Prueba 25 Días (Línea del Tiempo)</p>
+              <p className="text-[11px] text-zinc-600 mt-0.5">
+                Inicia su prueba de <strong>25 días</strong> con línea del tiempo de evaluaciones por avance (Día 1, Día 8, Día 16 y Día 25).
+              </p>
+            </div>
+            <span className="text-[10px] font-black text-purple-700">Ver Línea de Tiempo &rarr;</span>
           </div>
 
           {/* PASO 6 */}
           <div
-            onClick={() => setActiveTab('ajedrez')}
+            onClick={() => setActiveTab('historial')}
             className="p-3 rounded-2xl bg-emerald-50/70 hover:bg-emerald-100/70 border border-emerald-300 cursor-pointer transition-all flex flex-col justify-between gap-2"
           >
             <div>
@@ -2402,15 +2541,15 @@ export default function MovimientosSindicatoPage() {
                   PASO 6 • CIERRE
                 </span>
                 <span className="text-[10px] font-black text-emerald-800">
-                  {currentPostulantes.filter((p) => p.estatus_movimiento === 'Movimiento Ejecutado (En Puesto)').length} colocado(s)
+                  {historial.filter((h) => h.dictamen === 'Aprobado Definitivo en el Puesto').length} aceptado(s)
                 </span>
               </div>
-              <p className="font-black text-emerald-950 uppercase mt-1.5">6. Entrar a Vacante + Dominó</p>
+              <p className="font-black text-emerald-950 uppercase mt-1.5">6. Aceptado &rarr; Libera o Cierra (Peón)</p>
               <p className="text-[11px] text-emerald-900 mt-0.5">
-                Actualiza adscripción oficial, inicia prueba 30 días, avisa a todos los deptos y libera su plaza anterior.
+                Si es aceptado al día 25, se libera su vacante avisando a RH Local y Dirección RH: ¿Nueva postulación o Peón (cierra ciclo)?
               </p>
             </div>
-            <span className="text-[10px] font-black text-emerald-800">Colocar en Vacante &rarr;</span>
+            <span className="text-[10px] font-black text-emerald-800">Dictamen y Ciclo &rarr;</span>
           </div>
         </div>
 
@@ -2419,13 +2558,13 @@ export default function MovimientosSindicatoPage() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="font-black text-zinc-900 uppercase">
-                🗺️ Diagrama de Flujo del Escalafón y Matriz de Participación:
+                🗺️ Diagrama de Flujo Oficial y Matriz Adaptada (¿Quién Autoriza vs. Quién Solo se Entera?):
               </span>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-black">
-                🟢 PARTICIPA / AUTORIZA (Con Firma o Voto)
+                🟢 PARTICIPA / AUTORIZA (Con Firma o Acción)
               </span>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-900 border border-blue-300 text-[10px] font-black">
-                🔵 SOLO SE ENTERA (Copia Informativa Automática)
+                🔵 SOLO SE ENTERA (Aviso / Copia Automática)
               </span>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-100 text-zinc-600 border border-zinc-300 text-[10px] font-black">
                 ⚪ SIN PARTICIPACIÓN EN ESE PASO
@@ -2436,56 +2575,56 @@ export default function MovimientosSindicatoPage() {
               onClick={() => setShowFlowchartDiagram((prev) => !prev)}
               className="px-3.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-amber-400 text-xs font-black cursor-pointer shrink-0"
             >
-              {showFlowchartDiagram ? 'Ocultar Diagrama Visual ▲' : '🗺️ Ver Diagrama de Flujo y Participantes ▼'}
+              {showFlowchartDiagram ? 'Ocultar Diagrama Visual ▲' : '🗺️ Ver Diagrama de Flujo y Matriz ▼'}
             </button>
           </div>
 
           {showFlowchartDiagram && (
             <div className="mt-4 bg-zinc-950 text-white rounded-2xl p-4 sm:p-5 border border-zinc-800 space-y-4">
-              {/* Diagrama de Flujo Visual Conectado */}
+              {/* Diagrama de Flujo Visual Conectado con el nuevo orden */}
               <div className="grid grid-cols-1 md:grid-cols-6 gap-2 text-[11px]">
                 {[
                   {
                     step: 'ETAPA 1',
-                    title: 'Publicación de Vacante (10 Días)',
-                    activa: '🟢 RH Unidad o Depto. Destino abre vacante',
-                    entera: '🔵 Se enteran: Dirección RH Corp., Sindicato Secc. 45 y Todos los Deptos.',
-                    noParticipa: '⚪ Aún no hay firma de salida',
+                    title: 'Abrir Vacante -> Autoriza Dirección RH -> Publicar',
+                    activa: `🟢 Depto/RH abre la vacante -> AUTORIZA Dirección de RH (${reglas.supt_rh_corporativo_nombre}) -> Se publica boletín`,
+                    entera: '🔵 Al publicarse se enteran: Sindicato Secc. 45 y todos los Departamentos',
+                    noParticipa: '⚪ Aún no hay candidatos',
                   },
                   {
                     step: 'ETAPA 2',
-                    title: 'Inscripción y Prelación Art. 116 C.C.T.',
-                    activa: '🟢 Trabajador se inscribe / Sindicato y RH validan antigüedad',
-                    entera: '🔵 Se enteran: Dirección RH Corp., Jefe Depto. Origen y Destino',
-                    noParticipa: '⚪ Otros deptos. ajenos no intervienen',
+                    title: 'Inscripción, Prelación C.C.T. y Ahora Sí Se Enteran',
+                    activa: '🟢 Trabajadores se inscriben -> Sistema y Sindicato hacen el acomodo por prelación C.C.T. (antigüedad y rama)',
+                    entera: '🔵 Ahora sí se enteran del acomodo: Dirección RH, RH Local, Depto. Destino y Depto. Origen',
+                    noParticipa: '⚪ Departamentos ajenos ya no intervienen',
                   },
                   {
-                    step: 'ETAPA 3 (1ª FIRMA)',
-                    title: 'Validación Jefe RH Unidad',
-                    activa: `🟢 AUTORIZA: Jefe RH Unidad (${reglas.jefe_rh_unidad_nombre})`,
-                    entera: '🔵 Se enteran: Dirección RH Corp., Sindicato y Deptos. Origen/Destino',
-                    noParticipa: '⚪ Jefes de área aún no firman',
+                    step: 'ETAPA 3',
+                    title: 'Logística (Cuándo, A Dónde, Con Quién) + Origen / Reprogramación',
+                    activa: '🟢 Depto. Destino fija fecha, lugar y con quién dirigirse -> Jefe Depto. Origen AUTORIZA salida o REPROGRAMA fecha',
+                    entera: '🔵 Se enteran en el Monitor de Reprogramación: RH Local, Dirección RH y Sindicato',
+                    noParticipa: '⚪ Otros departamentos',
                   },
                   {
-                    step: 'ETAPA 4 (2ª FIRMA)',
-                    title: 'Autorización Dirección RH Corp.',
-                    activa: `🟢 AUTORIZA: Supt. RH Corporativo (${reglas.supt_rh_corporativo_nombre})`,
-                    entera: '🔵 Se enteran: RH Unidad, Jefe Depto. Destino (se activa su turno) y Sindicato',
-                    noParticipa: '⚪ Depto. Origen espera fecha de Destino',
+                    step: 'ETAPA 4',
+                    title: 'Autoriza Depto -> Autoriza RH Local -> Autoriza Dirección RH',
+                    activa: `🟢 FIRMAN EN ORDEN: 1° Departamento -> 2° RH Local (${reglas.jefe_rh_unidad_nombre}) -> 3° Dirección de RH (${reglas.supt_rh_corporativo_nombre})`,
+                    entera: '🔵 Se enteran de la autorización final: Trabajador, Sindicato, Origen y Destino',
+                    noParticipa: '⚪ Listo para iniciar prueba',
                   },
                   {
-                    step: 'ETAPA 5 (3ª Y 4ª FIRMA)',
-                    title: 'Plan Destino + Liberación Origen',
-                    activa: '🟢 AUTORIZAN: 3ª Jefe Depto. Destino (Fecha/Plan) y 4ª Jefe Depto. Origen (SÍ/NO)',
-                    entera: '🔵 Se enteran SIEMPRE: Dirección RH Corp., RH Unidad y Sindicato Secc. 45',
-                    noParticipa: '⚪ Departamentos no involucrados',
+                    step: 'ETAPA 5',
+                    title: 'Prueba de 25 Días (Línea del Tiempo de Evaluaciones)',
+                    activa: '🟢 Trabajador inicia prueba de 25 días -> Jefe Depto. Destino evalúa en Línea del Tiempo (Día 1, Día 8, Día 16 y Día 25)',
+                    entera: '🔵 Monitorean avance de la línea del tiempo: RH Local, Dirección de RH y Sindicato',
+                    noParticipa: '⚪ Su plaza anterior sigue reservada hasta acreditar los 25 días',
                   },
                   {
-                    step: 'ETAPA 6 (CIERRE)',
-                    title: 'Entrada a Vacante + Efecto Dominó',
-                    activa: '🟢 EJECUTA: RH / Tablero coloca en vacante; a los 30 días Depto. Destino califica',
-                    entera: '🔵 Se enteran TODOS: Dirección RH, Destino, Origen, Sindicato y Expediente',
-                    noParticipa: '⚪ Plaza anterior pasa a Etapa 1 (Dominó)',
+                    step: 'ETAPA 6',
+                    title: 'Aceptado al Día 25 -> Libera Vacante o Cierra Ciclo (Peón)',
+                    activa: '🟢 Si es ACEPTADO: se libera en automático su vacante anterior -> RH Local y Dirección RH definen si abre postulación o cierra ciclo (Peón)',
+                    entera: '🔵 Se enteran TODOS: RH Local, Dirección RH, Depto. Origen (de donde salió), Destino y Sindicato',
+                    noParticipa: '⚪ Si es vacante de Peón, se cierra el ciclo de escalafón',
                   },
                 ].map((node, idx) => (
                   <div
@@ -2510,91 +2649,81 @@ export default function MovimientosSindicatoPage() {
                 ))}
               </div>
 
-              {/* Tabla Matriz Visual: ¿Quién Autoriza vs Quién Solo se Entera? */}
+              {/* Tabla Matriz Visual Adaptada al Flujo Oficial */}
               <div className="overflow-x-auto rounded-xl border border-zinc-800">
                 <table className="min-w-full divide-y divide-zinc-800 text-[11px]">
                   <thead className="bg-zinc-900 text-amber-400 uppercase font-mono text-[10px]">
                     <tr>
-                      <th className="px-3 py-2.5 text-left">Actor / Participante</th>
-                      <th className="px-3 py-2.5 text-left">Rol en el Escalafón</th>
-                      <th className="px-3 py-2.5 text-center">1. Vacante (10d)</th>
-                      <th className="px-3 py-2.5 text-center">2. Inscripción C.C.T.</th>
-                      <th className="px-3 py-2.5 text-center">3. 1ª Firma RH Unidad</th>
-                      <th className="px-3 py-2.5 text-center">4. 2ª Firma RH Corp.</th>
-                      <th className="px-3 py-2.5 text-center">5. 3ª Destino / 4ª Origen</th>
-                      <th className="px-3 py-2.5 text-center">6. Vacante + 30 Días</th>
+                      <th className="px-3 py-2.5 text-left">Participante</th>
+                      <th className="px-3 py-2.5 text-left">Responsabilidad en la Logística</th>
+                      <th className="px-3 py-2.5 text-center">1. Abrir Vacante &rarr; Vo.Bo. Dir. RH &rarr; Publicar</th>
+                      <th className="px-3 py-2.5 text-center">2. Inscripción, Acomodo C.C.T. y Se Enteran</th>
+                      <th className="px-3 py-2.5 text-center">3. Logística (Cuándo/Dónde/Quién) + Origen (o Reprograma)</th>
+                      <th className="px-3 py-2.5 text-center">4. Firmas: Depto &rarr; RH Local &rarr; Dirección RH</th>
+                      <th className="px-3 py-2.5 text-center">5. Prueba 25 Días (Línea del Tiempo)</th>
+                      <th className="px-3 py-2.5 text-center">6. Aceptado &rarr; Libera Vacante o Cierra Ciclo (Peón)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800/80 bg-zinc-950/60">
                     <tr>
-                      <td className="px-3 py-2 font-black text-white">Dirección RH Corporativo ({reglas.supt_rh_corporativo_nombre})</td>
-                      <td className="px-3 py-2 text-zinc-300">Autoriza en 2ª Firma y recibe copia obligatoria en todos los pasos</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 AUTORIZA (2ª Firma)</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
+                      <td className="px-3 py-2 font-black text-white">Dirección de RH ({reglas.supt_rh_corporativo_nombre})</td>
+                      <td className="px-3 py-2 text-zinc-300">Autoriza publicar vacante, da firma final antes de la prueba y decide cierre/postulación tras 25 días</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 AUTORIZA PUBLICAR VACANTE</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera del acomodo</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Monitorea fecha / reprog.</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 3ª FIRMA (DIRECCIÓN RH)</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Monitorea línea 25 días</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 ENTERADO: ¿POSTULACIÓN O PEÓN?</td>
                     </tr>
                     <tr>
-                      <td className="px-3 py-2 font-black text-white">Jefe de RH Unidad ({reglas.jefe_rh_unidad_nombre})</td>
-                      <td className="px-3 py-2 text-zinc-300">Boletina, valida antigüedad C.C.T. (1ª Firma) y ejecuta movimiento</td>
-                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 PUBLICA</td>
-                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 VALIDA C.C.T.</td>
-                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 AUTORIZA (1ª Firma)</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 EJECUTA PASE</td>
+                      <td className="px-3 py-2 font-black text-white">RH Local / Unidad ({reglas.jefe_rh_unidad_nombre})</td>
+                      <td className="px-3 py-2 text-zinc-300">Publica tras Vo.Bo. Dirección RH, coordina acomodo C.C.T., firma 2ª instancia y gestiona vacante liberada</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 ABRE Y PUBLICA BOLETÍN</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 HACE ACOMODO C.C.T.</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Coordina logística / reprog.</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 2ª FIRMA (RH LOCAL)</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Da seguimiento 25 días</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 LIBERA VACANTE O CIERRA CICLO</td>
                     </tr>
                     <tr>
-                      <td className="px-3 py-2 font-black text-white">Jefe Depto. Destino (Donde está la vacante)</td>
-                      <td className="px-3 py-2 text-zinc-300">Asigna fecha y plan de trabajo (3ª Firma) y evalúa a los 30 días</td>
-                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 SOLICITA PLAZA</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 AUTORIZA (3ª Firma)</td>
-                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 EVALÚA 30 DÍAS</td>
+                      <td className="px-3 py-2 font-black text-white">Jefe Depto. Destino (Área de la Vacante)</td>
+                      <td className="px-3 py-2 text-zinc-300">Define logística (cuándo, a dónde, con quién dirigirse), autoriza 1ª firma y evalúa los 25 días</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 SOLICITA VACANTE</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera del acomodo</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 FIJA CUÁNDO/DÓNDE/CON QUIÉN</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 1ª FIRMA (AUTORIZA DEPTO)</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 EVALÚA LÍNEA 25 DÍAS</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 ACEPTA DEFINITIVO (DÍA 25)</td>
                     </tr>
                     <tr>
-                      <td className="px-3 py-2 font-black text-white">Jefe Depto. Origen (Donde trabaja hoy)</td>
-                      <td className="px-3 py-2 text-zinc-300">Autoriza liberación SÍ o reprograma fecha NO (4ª Firma)</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 LIBERA SÍ/NO (4ª Firma)</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Recibe vacante dominó</td>
+                      <td className="px-3 py-2 font-black text-white">Jefe Depto. Origen (Área Actual del Trabajador)</td>
+                      <td className="px-3 py-2 text-zinc-300">Autoriza la fecha de presentación o reprograma salida; al día 25 se libera su plaza si el trabajador acredita</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Ve boletín publicado</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera de prelación</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 AUTORIZA O REPROGRAMA FECHA</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Confirmado en acta</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Espera resultado 25 días</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se libera su vacante al día 25</td>
                     </tr>
                     <tr>
                       <td className="px-3 py-2 font-black text-white">Comité Sindicato Secc. 45 ({reglas.sindicato_nombre})</td>
-                      <td className="px-3 py-2 text-zinc-300">Recibe boletín de 10 días, propone por escalafón y vigila Art. 116 C.C.T.</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Recibe Boletín</td>
-                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 PROPONE / AVALA</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera</td>
+                      <td className="px-3 py-2 text-zinc-300">Recibe boletín autorizado, avala el acomodo por prelación Art. 116 C.C.T. y se entera de cada etapa</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Recibe boletín</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 AVALA PRELACIÓN C.C.T.</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera de fecha/logística</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera de firmas</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Observa prueba 25 días</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Se entera si abre o cierra ciclo</td>
                     </tr>
                     <tr>
-                      <td className="px-3 py-2 font-black text-white">Trabajador Postulante</td>
-                      <td className="px-3 py-2 text-zinc-300">Se inscribe por antigüedad y realiza periodo de prueba de 30 días</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Ve convocatoria</td>
+                      <td className="px-3 py-2 font-black text-white">Trabajador Seleccionado</td>
+                      <td className="px-3 py-2 text-zinc-300">Se inscribe, recibe instrucciones de cuándo/a dónde/con quién dirigirse y cumple prueba de 25 días</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Ve vacante publicada</td>
                       <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 SE INSCRIBE</td>
-                      <td className="px-3 py-2 text-center text-zinc-500">⚪ Espera dictamen</td>
-                      <td className="px-3 py-2 text-center text-zinc-500">⚪ Espera dictamen</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Recibe fecha cambio</td>
-                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 ENTRA A PUESTO</td>
-                    </tr>
-                    <tr>
-                      <td className="px-3 py-2 font-black text-zinc-400">Otros Departamentos No Involucrados</td>
-                      <td className="px-3 py-2 text-zinc-400">Solo conocen el boletín general; no firman ni bloquean el movimiento</td>
-                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Boletín general</td>
-                      <td className="px-3 py-2 text-center text-zinc-500">⚪ Sin participación</td>
-                      <td className="px-3 py-2 text-center text-zinc-500">⚪ Sin participación</td>
-                      <td className="px-3 py-2 text-center text-zinc-500">⚪ Sin participación</td>
-                      <td className="px-3 py-2 text-center text-zinc-500">⚪ Sin participación</td>
-                      <td className="px-3 py-2 text-center text-zinc-500">⚪ Sin participación</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Recibe fecha, lugar y jefe</td>
+                      <td className="px-3 py-2 text-center text-blue-300 font-bold">🔵 Recibe pase autorizado</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 REALIZA PRUEBA 25 DÍAS</td>
+                      <td className="px-3 py-2 text-center text-emerald-300 font-black bg-emerald-950/50">🟢 OBTIENE PLANTA DEFINITIVA</td>
                     </tr>
                   </tbody>
                 </table>
@@ -2764,11 +2893,29 @@ export default function MovimientosSindicatoPage() {
                   <div className="flex flex-wrap gap-2 pt-3 border-t border-zinc-100">
                     <button
                       type="button"
+                      disabled={sendingEmails}
+                      onClick={() => handleAuthorizeVacanteByDireccionRH(vac)}
+                      className={`px-3 py-2 text-xs font-black rounded-xl inline-flex items-center gap-1.5 cursor-pointer ${
+                        vac.estatus_rh_corporativo === 'Autorizado'
+                          ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                          : 'bg-indigo-700 hover:bg-indigo-800 text-white shadow'
+                      }`}
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>
+                        {vac.estatus_rh_corporativo === 'Autorizado'
+                          ? '✓ Autorizada por Dirección RH y Publicada'
+                          : '1. Autorizar Vacante (Dirección RH) y Publicar'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => generateConvocatoriaSindicatoPDF(vac)}
                       className="px-3 py-2 bg-zinc-900 hover:bg-black text-amber-400 text-xs font-black rounded-xl inline-flex items-center gap-1.5"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>Aviso de Vacante (PDF)</span>
+                      <span>Boletín PDF</span>
                     </button>
 
                     <button
@@ -3110,6 +3257,151 @@ export default function MovimientosSindicatoPage() {
                 </span>
               </button>
             </div>
+          </div>
+
+          {/* MONITOR DE REPROGRAMACIÓN Y LOGÍSTICA (¿CUÁNDO, A DÓNDE Y CON QUIÉN DIRIGIRSE?) */}
+          <div className="bg-white rounded-2xl border-2 border-blue-200 shadow-sm p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-zinc-100 pb-3">
+              <div>
+                <span className="text-[10px] font-mono font-black uppercase bg-blue-700 text-white px-2.5 py-0.5 rounded-full">
+                  Logística de Presentación + Monitor de Reprogramación en Vivo
+                </span>
+                <h3 className="text-sm sm:text-base font-black text-zinc-900 uppercase mt-1">
+                  ¿Cuándo, A Dónde y Con Quién Dirigirse? &bull; Seguimiento de Reprogramaciones de Depto. Origen
+                </h3>
+                <p className="text-xs text-zinc-500">
+                  Orden oficial: <strong>1° Autoriza Departamento</strong> (define fecha, lugar y jefe receptor; Origen autoriza o reprograma) &rarr; <strong>2° Autoriza RH Local</strong> &rarr; <strong>3° Autoriza Dirección de RH</strong> &rarr; Inicia Prueba de 25 Días.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-xs font-black">
+                <span className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-800 border border-rose-200">
+                  ⏳ En Reprogramación: {currentPostulantes.filter((p) => p.respuesta_depto_origen === 'No / Reprogramar Fecha').length}
+                </span>
+                <span className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  ✅ Liberados por Origen: {currentPostulantes.filter((p) => p.respuesta_depto_origen === 'Autorizado (Sí)').length}
+                </span>
+              </div>
+            </div>
+
+            {currentPostulantes.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                {currentPostulantes.map((p, idx) => {
+                  const encDest = resolveEncargadoForDept(
+                    currentVacante.departamento_destino,
+                    currentVacante.sub_departamento_destino
+                  )
+                  const isReprog = p.respuesta_depto_origen === 'No / Reprogramar Fecha'
+                  const isOrigOk = p.respuesta_depto_origen === 'Autorizado (Sí)'
+                  return (
+                    <div
+                      key={p.id_postulacion}
+                      className={`p-4 rounded-2xl border-2 space-y-2.5 ${
+                        isReprog
+                          ? 'bg-rose-50/70 border-rose-300'
+                          : isOrigOk
+                          ? 'bg-emerald-50/50 border-emerald-300'
+                          : 'bg-zinc-50 border-zinc-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <span className="text-[10px] font-mono font-black uppercase bg-zinc-900 text-amber-400 px-2 py-0.5 rounded">
+                            #{idx + 1} Prelación C.C.T.
+                          </span>
+                          <h4 className="font-black text-zinc-900 text-sm mt-1">{p.nombre_completo}</h4>
+                          <p className="text-[11px] text-zinc-600">
+                            Sale de: <strong>{p.puesto_actual} ({p.departamento_actual})</strong> &rarr; Entra a:{' '}
+                            <strong>{currentVacante.puesto_vacante}</strong>
+                          </p>
+                        </div>
+                        <span
+                          className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-lg border ${
+                            isReprog
+                              ? 'bg-rose-600 text-white border-rose-700'
+                              : isOrigOk
+                              ? 'bg-emerald-600 text-white border-emerald-700'
+                              : 'bg-amber-100 text-amber-900 border-amber-300'
+                          }`}
+                        >
+                          {isReprog ? '⏳ FECHA REPROGRAMADA' : isOrigOk ? '✅ SALIDA AUTORIZADA' : '⏱️ PENDIENTE FECHA/ORIGEN'}
+                        </span>
+                      </div>
+
+                      {/* Ficha Logística: Cuándo, A Dónde y Con Quién Dirigirse */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-white p-2.5 rounded-xl border border-zinc-200 text-[11px]">
+                        <div>
+                          <span className="text-[9px] font-black uppercase text-zinc-400 block">📅 ¿CUÁNDO PRESENTARSE?</span>
+                          <strong className="font-mono text-zinc-900">
+                            {p.fecha_presentacion ? formatShortDate(p.fecha_presentacion) : 'Por fijar'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-[9px] font-black uppercase text-zinc-400 block">📍 ¿A DÓNDE DIRIGIRSE?</span>
+                          <strong className="text-zinc-900">
+                            {currentVacante.departamento_destino}
+                            {currentVacante.sub_departamento_destino ? ` (${currentVacante.sub_departamento_destino})` : ''}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-[9px] font-black uppercase text-zinc-400 block">👷 ¿CON QUIÉN DIRIGIRSE?</span>
+                          <strong className="text-blue-800">{encDest?.nombre_encargado || 'Jefe de Área Destino'}</strong>
+                        </div>
+                      </div>
+
+                      {/* Cadena de 3 Autorizaciones: 1° Depto -> 2° RH Local -> 3° Dirección RH */}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span
+                          className={`px-2 py-0.5 rounded font-black border ${
+                            p.seleccionado_por_destino && isOrigOk
+                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                              : 'bg-zinc-100 text-zinc-600 border-zinc-300'
+                          }`}
+                        >
+                          1° Autoriza Depto: {p.seleccionado_por_destino && isOrigOk ? '✓ OK' : isReprog ? 'Reprogramado' : 'Pendiente'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded font-black border ${
+                            p.autorizado_rh_local
+                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                              : 'bg-zinc-100 text-zinc-600 border-zinc-300'
+                          }`}
+                        >
+                          2° Autoriza RH Local: {p.autorizado_rh_local ? '✓ OK' : 'Pendiente'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded font-black border ${
+                            p.autorizado_rh_corporativo
+                              ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                              : 'bg-zinc-100 text-zinc-600 border-zinc-300'
+                          }`}
+                        >
+                          3° Autoriza Dirección RH: {p.autorizado_rh_corporativo ? '✓ OK' : 'Pendiente'}
+                        </span>
+                      </div>
+
+                      {isReprog && (
+                        <div className="p-2.5 rounded-xl bg-rose-100/80 border border-rose-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="text-[11px] text-rose-950">
+                            <strong>📌 Seguimiento de Reprogramación ({p.departamento_actual}):</strong> Nueva fecha propuesta:{' '}
+                            <strong className="font-mono">{formatShortDate(p.fecha_presentacion)}</strong>.{' '}
+                            {p.plan_avance_asignado || 'Ajuste operativo solicitado por jefe de departamento origen.'}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleOriginDepartmentResponse(p, 'SI')}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[10px] shrink-0 cursor-pointer"
+                          >
+                            ✅ Aceptar Fecha Reprogramada y Liberar
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-400">Inscribe primero a los trabajadores en la Pestaña 3 para configurar su logística y monitorear reprogramaciones.</p>
+            )}
           </div>
 
           {/* Tabla Interactiva de Candidatos, Candados de Usuario, Fechas y Respuestas */}
@@ -4845,10 +5137,217 @@ export default function MovimientosSindicatoPage() {
       )}
 
       {/* =====================================================================
-          PESTAÑA 7: HISTORIAL DE ESTANCIA (DÍAS), CALIFICACIÓN Y ENCARGADOS MULTI-SUBDEPTO
+          PESTAÑA 7: LÍNEA DEL TIEMPO DE PRUEBA DE 25 DÍAS, EVALUACIONES POR AVANCE Y CIERRE DE CICLO
          ===================================================================== */}
       {activeTab === 'historial' && (
         <div className="space-y-8">
+          {/* LÍNEA DEL TIEMPO VISUAL DE SEGUIMIENTO DE 25 DÍAS (EVALUACIONES POR EL AVANCE DEL TIEMPO) */}
+          <div className="bg-white rounded-3xl border-2 border-purple-300 shadow-sm p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 pb-4">
+              <div>
+                <span className="text-[10px] font-mono font-black uppercase bg-purple-700 text-white px-2.5 py-0.5 rounded-full">
+                  Seguimiento Activo • Periodo de Prueba de 25 Días (C.C.T.)
+                </span>
+                <h3 className="text-base sm:text-lg font-black text-zinc-900 uppercase mt-1">
+                  ⏱️ Línea del Tiempo de Evaluaciones por el Avance del Tiempo (25 Días de Prueba)
+                </h3>
+                <p className="text-xs text-zinc-600">
+                  Monitorea el progreso día por día de cada trabajador en su nuevo puesto. Si al <strong>Día 25</strong> es <strong>Aceptado</strong>, en automático se libera su vacante anterior avisando a <strong>RH Local y Dirección de RH</strong> para decidir si abre nueva postulación o si es vacante de <strong>Peón (Cerrar Ciclo)</strong>.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-xs font-black shrink-0">
+                <span className="px-3 py-1.5 rounded-xl bg-purple-50 text-purple-900 border border-purple-200">
+                  👷 En seguimiento: {historial.length}
+                </span>
+              </div>
+            </div>
+
+            {historial.length > 0 ? (
+              <div className="space-y-4">
+                {historial.map((h) => {
+                  const diasTranscurridos = Math.max(
+                    1,
+                    diffDaysInclusive(h.fecha_inicio, h.fecha_fin || new Date().toISOString().split('T')[0])
+                  )
+                  const pct25 = Math.min(100, Math.round((diasTranscurridos / 25) * 100))
+                  const isAccepted =
+                    h.dictamen === 'Aprobado Definitivo en el Puesto' ||
+                    h.dictamen === 'Promovido a Siguiente Categoría'
+                  const isReturned = h.dictamen === 'Regresado a Puesto Anterior'
+                  const esPeonAnterior = isPeonOrBaseCategory(h.puesto_origen)
+
+                  const milestones = [
+                    {
+                      day: 1,
+                      label: 'Día 1–5: Inducción y Seguridad',
+                      desc: `Presentación en ${h.departamento_asignado}, entrega de EPP y reconocimiento de área`,
+                      reached: diasTranscurridos >= 1,
+                    },
+                    {
+                      day: 8,
+                      label: 'Día 8: 1ª Evaluación Parcial',
+                      desc: 'Adaptación al equipo, seguimiento de instrucciones y seguridad operativa',
+                      reached: diasTranscurridos >= 8 || isAccepted,
+                    },
+                    {
+                      day: 16,
+                      label: 'Día 16: 2ª Evaluación Técnica',
+                      desc: 'Dominio de herramientas, ritmo de producción y autonomía en la guardia',
+                      reached: diasTranscurridos >= 16 || isAccepted,
+                    },
+                    {
+                      day: 25,
+                      label: 'Día 25: Dictamen Final y Liberación',
+                      desc: isAccepted
+                        ? `✓ ACEPTADO (${h.calificacion || 10}/10) — Libera vacante de ${h.puesto_origen || 'Origen'}`
+                        : isReturned
+                        ? '↩ No acreditó — Regresa a su puesto anterior'
+                        : 'Evaluación definitiva para planta en el puesto y liberación de vacante anterior',
+                      reached: diasTranscurridos >= 25 || isAccepted || isReturned,
+                    },
+                  ]
+
+                  return (
+                    <div
+                      key={h.id_historial}
+                      className={`p-5 rounded-2xl border-2 space-y-4 ${
+                        isAccepted
+                          ? 'bg-emerald-50/40 border-emerald-300'
+                          : isReturned
+                          ? 'bg-rose-50/40 border-rose-300'
+                          : 'bg-zinc-50/80 border-zinc-200'
+                      }`}
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-black text-sm text-zinc-900 uppercase">{h.nombre_completo}</span>
+                            <span className="text-[10px] font-mono bg-zinc-900 text-amber-400 px-2 py-0.5 rounded">
+                              Día {Math.min(25, diasTranscurridos)} de 25 ({pct25}%)
+                            </span>
+                            <span
+                              className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
+                                isAccepted
+                                  ? 'bg-emerald-600 text-white'
+                                  : isReturned
+                                  ? 'bg-rose-600 text-white'
+                                  : 'bg-purple-600 text-white'
+                              }`}
+                            >
+                              {isAccepted
+                                ? '✓ ACEPTADO DEFINITIVO (25 DÍAS CUMPLIDOS)'
+                                : isReturned
+                                ? '↩ REGRESADO A PUESTO ANTERIOR'
+                                : '⏱️ EN PRUEBA DE 25 DÍAS'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-zinc-600 mt-1">
+                            En prueba para: <strong className="text-zinc-900">{h.puesto_asignado}</strong> (
+                            <strong>{h.departamento_asignado}</strong>) &bull; Puesto anterior reservado:{' '}
+                            <strong className="text-amber-800">
+                              {h.puesto_origen || 'Peón General'} ({h.departamento_origen || 'Origen'})
+                            </strong>{' '}
+                            {esPeonAnterior ? (
+                              <span className="inline-block ml-1 px-2 py-0.2 rounded bg-zinc-200 text-zinc-800 text-[10px] font-black">
+                                🏁 Categoría Base / Peón (Cierra ciclo al aprobar)
+                              </span>
+                            ) : (
+                              <span className="inline-block ml-1 px-2 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-black">
+                                🔄 Categoría Escalafonable (Acreditable para nueva postulación)
+                              </span>
+                            )}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEvaluatingItem(h)
+                              setEvalForm({
+                                calificacion: h.calificacion || 9.5,
+                                dictamen: h.dictamen || 'Aprobado Definitivo en el Puesto',
+                                comentarios_desempeno:
+                                  h.comentarios_desempeno ||
+                                  'Cumplió satisfactoriamente los 25 días de prueba operativa y seguridad.',
+                                fecha_fin: h.fecha_fin || new Date().toISOString().split('T')[0],
+                              })
+                            }}
+                            className="px-3.5 py-2 bg-zinc-900 hover:bg-black text-amber-400 font-black text-xs rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Star className="w-3.5 h-3.5" />
+                            <span>Registrar Evaluación / Dictamen Día 25</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDominoCycleDecisionModal({
+                                histItem: h,
+                                puestoLiberado: h.puesto_origen || 'Peón General',
+                                deptoLiberado: h.departamento_origen || 'Planta de Beneficio',
+                                subDeptoLiberado: h.sub_departamento_origen || h.departamento_origen || 'General',
+                                esVacantePeonBase: esPeonAnterior,
+                              })
+                            }
+                            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                          >
+                            <Layers className="w-3.5 h-3.5" />
+                            <span>
+                              {esPeonAnterior
+                                ? '🏁 Liberar Vacante / Cerrar Ciclo (Peón)'
+                                : '🔄 Liberar Vacante Anterior a Postulación'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Barra de Progreso de 25 Días */}
+                      <div className="w-full bg-zinc-200 h-2.5 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-500 ${
+                            isAccepted ? 'bg-emerald-600' : isReturned ? 'bg-rose-600' : 'bg-purple-600'
+                          }`}
+                          style={{ width: `${isAccepted ? 100 : pct25}%` }}
+                        />
+                      </div>
+
+                      {/* 4 Hitos de la Línea del Tiempo */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                        {milestones.map((m) => (
+                          <div
+                            key={m.day}
+                            className={`p-3 rounded-xl border ${
+                              m.reached
+                                ? 'bg-white border-emerald-300 shadow-2xs'
+                                : 'bg-zinc-100/70 border-zinc-200 opacity-75'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-black text-zinc-900 text-[11px]">{m.label}</span>
+                              <span
+                                className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
+                                  m.reached ? 'bg-emerald-100 text-emerald-800' : 'bg-zinc-200 text-zinc-600'
+                                }`}
+                              >
+                                {m.reached ? '✓ Cumplido' : 'Pendiente'}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-zinc-600 mt-1">{m.desc}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-400">
+                Cuando un trabajador concluye sus firmas y entra a su periodo de prueba de 25 días, aquí aparece su Línea del Tiempo de Evaluaciones.
+              </p>
+            )}
+          </div>
+
           {/* Tabla de Historial de Dónde Estuvo, Cuántos Días Estuvo y Calificación del Departamento */}
           <div className="bg-white rounded-2xl border border-zinc-200 shadow-sm overflow-hidden">
             <div className="p-4 bg-zinc-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -5602,6 +6101,78 @@ export default function MovimientosSindicatoPage() {
                   className="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-black font-black rounded-xl"
                 >
                   Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* =====================================================================
+          MODAL 7: DECISIÓN DE VACANTE LIBERADA AL ACREDITAR LOS 25 DÍAS DE PRUEBA
+          (¿ACREDITABLE PARA NUEVA POSTULACIÓN O VACANTE DE PEÓN / CIERRE DE CICLO?)
+         ===================================================================== */}
+      {dominoCycleDecisionModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border-2 border-emerald-400">
+            <div className="bg-zinc-950 text-white p-5 flex justify-between items-center border-b-4 border-emerald-500">
+              <div>
+                <span className="text-[10px] font-mono uppercase text-emerald-400 block">
+                  PASO 6 • PRUEBA DE 25 DÍAS ACREDITADA • AVISO A RH LOCAL Y DIRECCIÓN DE RH
+                </span>
+                <h3 className="font-black text-sm uppercase">
+                  Liberación Automática de Vacante Anterior: ¿Nueva Postulación o Cierre de Ciclo?
+                </h3>
+              </div>
+              <button onClick={() => setDominoCycleDecisionModal(null)} className="text-zinc-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
+                <p className="font-black text-sm">
+                  ✅ {dominoCycleDecisionModal.histItem?.nombre_completo} fue aceptado tras sus 25 días de prueba en{' '}
+                  {dominoCycleDecisionModal.histItem?.puesto_asignado}.
+                </p>
+                <p>
+                  En automático queda libre su puesto anterior de{' '}
+                  <strong>{dominoCycleDecisionModal.puestoLiberado}</strong> en el departamento de{' '}
+                  <strong>{dominoCycleDecisionModal.deptoLiberado}</strong>.
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-1.5">
+                <span className="text-[10px] font-black uppercase text-zinc-500 block">
+                  Diagnóstico Automático para RH Local ({reglas.jefe_rh_unidad_nombre}) y Dirección de RH ({reglas.supt_rh_corporativo_nombre}):
+                </span>
+                {dominoCycleDecisionModal.esVacantePeonBase ? (
+                  <p className="text-zinc-800 font-bold">
+                    🏁 El puesto liberado (<strong>{dominoCycleDecisionModal.puestoLiberado}</strong>) es de categoría base (<strong>Peón / Ayudante General</strong>). Ya puedes <strong>cerrar el ciclo de escalafón</strong> (o abrir convocatoria si deseas concursarlo).
+                  </p>
+                ) : (
+                  <p className="text-zinc-800 font-bold">
+                    🔄 El puesto liberado (<strong>{dominoCycleDecisionModal.puestoLiberado}</strong>) es una categoría escalafonable. Es <strong>acreditable para una nueva postulación</strong> (pasa a autorización de Dirección de RH para publicarse).
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => handleConfirmDominoCycleDecision('ABRIR_POSTULACION')}
+                  className="w-full py-3 px-4 rounded-2xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs flex items-center justify-between cursor-pointer shadow"
+                >
+                  <span>🔄 1. Sí es Acreditable para Postulación — Abrir Nueva Vacante de Escalafón</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleConfirmDominoCycleDecision('CERRAR_CICLO_PEON')}
+                  className="w-full py-3 px-4 rounded-2xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 font-black text-xs flex items-center justify-between cursor-pointer shadow"
+                >
+                  <span>🏁 2. Es Vacante de Peón / Base — Cerrar el Ciclo de Escalafón</span>
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
                 </button>
               </div>
             </div>
