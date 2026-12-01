@@ -233,12 +233,37 @@ function renderPanelHtml() {
       </div>
     </div>
 
-    <!-- DIRECTORIO DE PERMISOS Y JERARQUÍAS -->
+    <!-- IA GEMINI NATURAL + USUARIOS DE APP WEB -->
+    <div class="grid2">
+      <div class="card">
+        <h2>🤖 Inteligencia Artificial (Gemini)</h2>
+        <p class="muted">Hace que el bot entienda preguntas habladas como <i>"oye que onda con arana si salio a durango?"</i> y conteste natural usando <b>solo datos reales de tu Supabase</b>.</p>
+        <div style="display:grid; gap:10px; margin-top:10px;">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer;">
+            <input type="checkbox" id="geminiToggle" style="width:auto;" onchange="toggleGemini()" />
+            <span><b>Activar Respuestas Naturales con IA Gemini</b></span>
+          </label>
+          <div id="geminiStatus" class="muted">Verificando clave Gemini...</div>
+          <div style="display:flex; gap:8px;">
+            <input id="customGeminiKey" type="password" placeholder="Pegar otra GEMINI API KEY (opcional)..." />
+            <button onclick="saveGeminiKey()">Guardar Key</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>☁️ Celulares Autorizados en tu App Web (Supabase)</h2>
+        <p class="muted">Estos teléfonos vienen en vivo de tu pantalla <b>Usuarios</b> (<code>perfiles</code>). Si quitas un número allá y no está en la lista local, el bot guarda silencio.</p>
+        <div id="supabaseUsersList" style="margin-top:10px;">Cargando...</div>
+      </div>
+    </div>
+
+    <!-- DIRECTORIO DE PERMISOS Y JERARQUÍAS LOCALES -->
     <div class="card">
       <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
         <div>
-          <h2>3. Teléfonos Autorizados y Jerarquías</h2>
-          <div class="muted">Registra el celular de cada jefe o médico para definir qué puede consultar.</div>
+          <h2>3. Contactos Extra Locales (Solo este panel)</h2>
+          <div class="muted">Úsalo solo para pruebas rápidas. Si un celular está aquí, el bot le contestará aunque lo quites de la página web.</div>
         </div>
         <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer;">
           <input type="checkbox" id="openModeToggle" style="width:auto;" onchange="toggleOpenMode()" />
@@ -293,11 +318,21 @@ function renderPanelHtml() {
       }
 
       document.getElementById('openModeToggle').checked = Boolean(data.config?.modo_prueba_abierta);
+      document.getElementById('geminiToggle').checked = data.config?.usar_ia_gemini !== false;
+      document.getElementById('geminiStatus').innerHTML = data.hasGeminiKey
+        ? '<span style="color:#6ee7b7;font-weight:700;">✅ Clave de Gemini lista y conectada</span>'
+        : '<span style="color:#fca5a5;font-weight:700;">⚠️ Sin clave Gemini configurada (usando buscador Nivel 1)</span>';
+
+      const sbUsers = data.supabaseUsers || [];
+      document.getElementById('supabaseUsersList').innerHTML = sbUsers.map((u) =>
+        '<div class="contact-row"><div><b>' + (u.nombre_completo || 'Usuario') + '</b> — <code>' + u.telefono_consultorio + '</code><br/><span class="muted">Rol Web: <b>' + (u.rol || 'Usuario') + '</b></span></div><span class="badge ok">En Vivo</span></div>'
+      ).join('') || '<div class="muted">Ningún usuario tiene celular guardado en la pantalla Usuarios aún.</div>';
+
       const list = data.config?.contactos || [];
       document.getElementById('contactsList').innerHTML = list.map((c, idx) =>
         '<div class="contact-row"><div><b>' + c.nombre + '</b> — <code>' + c.telefono + '</code><br/><span class="muted">Jerarquía: <b>' + c.rol + '</b> | Depto: <b>' + c.departamento + '</b></span></div>' +
         '<button class="sec" onclick="delContact(' + idx + ')">Quitar</button></div>'
-      ).join('') || '<div class="muted">Sin contactos manuales aún.</div>';
+      ).join('') || '<div class="muted">Sin contactos extra locales (controlado 100% desde la pantalla Usuarios).</div>';
 
       document.getElementById('logsArea').innerHTML = (data.logs || []).map((l) =>
         '<div class="log-item"><div><b>[' + l.hora + '] ' + l.de + '</b></div><div>💬 ' + l.texto + '</div>' +
@@ -329,6 +364,28 @@ function renderPanelHtml() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'toggle_open', value: val })
       });
+      refreshState();
+    }
+
+    async function toggleGemini() {
+      const val = document.getElementById('geminiToggle').checked;
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'toggle_gemini', value: val })
+      });
+      refreshState();
+    }
+
+    async function saveGeminiKey() {
+      const val = document.getElementById('customGeminiKey').value.trim();
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set_gemini_key', value: val })
+      });
+      document.getElementById('customGeminiKey').value = '';
+      alert('✅ Clave de Gemini guardada.');
       refreshState();
     }
 
@@ -374,8 +431,15 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && req.url === '/api/status') {
       const config = loadContactsConfig(CONFIG_PATH)
+      const { data: sbUsers } = await supabase
+        .from('perfiles')
+        .select('id, nombre_completo, rol, telefono_consultorio')
+        .not('telefono_consultorio', 'is', null)
+        .order('nombre_completo')
+      const safeConfig = { ...config, gemini_api_key_custom: config.gemini_api_key_custom ? '***configurada***' : '' }
+      const hasGeminiKey = Boolean((config.gemini_api_key_custom || process.env.GEMINI_API_KEY || '').trim())
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ ...state, config }))
+      res.end(JSON.stringify({ ...state, config: safeConfig, hasGeminiKey, supabaseUsers: sbUsers || [] }))
       return
     }
 
@@ -400,6 +464,10 @@ const server = http.createServer(async (req, res) => {
         const cfg = loadContactsConfig(CONFIG_PATH)
         if (payload.action === 'toggle_open') {
           cfg.modo_prueba_abierta = Boolean(payload.value)
+        } else if (payload.action === 'toggle_gemini') {
+          cfg.usar_ia_gemini = Boolean(payload.value)
+        } else if (payload.action === 'set_gemini_key') {
+          cfg.gemini_api_key_custom = String(payload.value || '').trim()
         } else if (payload.action === 'add' && payload.contact) {
           cfg.contactos = cfg.contactos || []
           cfg.contactos.push(payload.contact)

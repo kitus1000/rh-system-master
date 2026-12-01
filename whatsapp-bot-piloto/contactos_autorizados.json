@@ -2,6 +2,8 @@
   "modo_prueba_abierta": false,
   "permitir_tabla_empleados": false,
   "silenciar_no_registrados": true,
-  "nota": "Por seguridad, si un número NO está registrado en Usuarios (tabla perfiles) ni en esta lista, el bot NO contesta nada (silencio total).",
+  "usar_ia_gemini": true,
+  "gemini_api_key_custom": "",
+  "nota": "Solo responde a celulares registrados en Usuarios (Supabase perfiles) o en esta lista local. Si un número no está en ninguno de los dos lados, guarda silencio absoluto.",
   "contactos": []
 }

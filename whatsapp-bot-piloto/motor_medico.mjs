@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { extractNaturalIntentWithGemini, humanizeWhatsAppReplyWithGemini } from './ia_gemini.mjs'
 
 export function normalizeText(str = '') {
   return String(str || '')
@@ -724,41 +725,87 @@ export async function processMedicalMessage(supabase, senderPhone, rawText, conf
 
   const text = String(rawText || '').trim()
   const norm = normalizeText(text)
+  const activeGeminiKey = (cfg.gemini_api_key_custom || process.env.GEMINI_API_KEY || '').trim()
+  const useAI = Boolean(cfg.usar_ia_gemini !== false && activeGeminiKey)
 
-  // 1. Saludo o Menú
-  if (!norm || norm === 'menu' || norm === 'ayuda' || norm === 'hola' || norm === 'buenas' || norm === 'buenos dias' || norm === 'buenas tardes' || norm === 'inicio' || norm === '0') {
-    return { userProfile, reply: buildMenuMessage(userProfile) }
+  const finalizeReply = async (factualReply, skipHumanize = false) => {
+    if (!useAI || skipHumanize) {
+      return { userProfile, reply: factualReply, aiUsed: false }
+    }
+    const aiRes = await humanizeWhatsAppReplyWithGemini(activeGeminiKey, userProfile, text, factualReply)
+    if (aiRes?.text) {
+      return { userProfile, reply: aiRes.text, aiUsed: true, aiModel: aiRes.model }
+    }
+    return { userProfile, reply: factualReply, aiUsed: false }
   }
 
-  // 2. Opciones numéricas rápidas
+  // 1. Opciones numéricas rápidas (respuesta inmediata sin necesidad de reescritura pesada)
+  if (!norm || norm === 'menu' || norm === 'ayuda' || norm === 'inicio' || norm === '0') {
+    return { userProfile, reply: buildMenuMessage(userProfile), aiUsed: false }
+  }
   if (norm === '1') {
-    return { userProfile, reply: await handlePasesVigentes(supabase, userProfile) }
+    return finalizeReply(await handlePasesVigentes(supabase, userProfile))
   }
   if (norm === '2') {
     if (userProfile.rol === 'TRABAJADOR') {
-      return { userProfile, reply: await handlePersonLookup(supabase, userProfile, '') }
+      return finalizeReply(await handlePersonLookup(supabase, userProfile, ''))
     }
     return {
       userProfile,
       reply: `🔍 Escribe el nombre o ficha de la persona que quieres ubicar.\n_Ejemplo: "Dónde está José Zacarías Arana"_`,
+      aiUsed: false,
     }
   }
   if (norm === '3') {
     if (userProfile.rol === 'ADMIN_MEDICO') {
-      return { userProfile, reply: await handlePharmacyQuery(supabase, userProfile, 'stock bajo') }
+      return finalizeReply(await handlePharmacyQuery(supabase, userProfile, 'stock bajo'))
     }
-    return { userProfile, reply: await handlePasesVigentes(supabase, userProfile) }
+    return finalizeReply(await handlePasesVigentes(supabase, userProfile))
   }
   if (norm === '4') {
-    return { userProfile, reply: await handleClinicSummary(supabase, userProfile) }
+    return finalizeReply(await handleClinicSummary(supabase, userProfile))
   }
 
-  // 3. Intención: Resumen clínico
+  // 2. Si Gemini IA está activo, clasificar primero la intención natural del lenguaje humano
+  if (useAI) {
+    const intent = await extractNaturalIntentWithGemini(activeGeminiKey, text, userProfile)
+    if (intent?.accion) {
+      if (intent.accion === 'MENU') {
+        return finalizeReply(buildMenuMessage(userProfile), false)
+      }
+      if (intent.accion === 'CONVERSACION') {
+        return finalizeReply(
+          `El usuario envió un mensaje cordial o de cierre ("${text}"). Respóndele de forma breve, amable y natural recordándole que quedas a la orden para consultar pases médicos, ubicación de personal o farmacia.`,
+          false
+        )
+      }
+      if (intent.accion === 'PASES_HOY') {
+        return finalizeReply(await handlePasesVigentes(supabase, userProfile))
+      }
+      if (intent.accion === 'STOCK_BAJO') {
+        return finalizeReply(await handlePharmacyQuery(supabase, userProfile, 'stock bajo'))
+      }
+      if (intent.accion === 'FARMACIA') {
+        return finalizeReply(await handlePharmacyQuery(supabase, userProfile, intent.busqueda || text))
+      }
+      if (intent.accion === 'RESUMEN_CLINICA') {
+        return finalizeReply(await handleClinicSummary(supabase, userProfile))
+      }
+      if (intent.accion === 'BUSCAR_PERSONA' && intent.busqueda) {
+        return finalizeReply(await handlePersonLookup(supabase, userProfile, intent.busqueda))
+      }
+    }
+  }
+
+  // 3. Fallback determinístico (Nivel 1): si Gemini no está activo o no respondió
+  if (norm === 'hola' || norm === 'buenas' || norm === 'buenos dias' || norm === 'buenas tardes') {
+    return { userProfile, reply: buildMenuMessage(userProfile), aiUsed: false }
+  }
+
   if (norm.includes('resumen') || norm.includes('reporte clinico') || norm.includes('consultas hoy') || norm.includes('cuantas consultas')) {
-    return { userProfile, reply: await handleClinicSummary(supabase, userProfile) }
+    return finalizeReply(await handleClinicSummary(supabase, userProfile))
   }
 
-  // 4. Intención: Farmacia / Stock / Medicamentos
   if (
     norm.includes('stock') ||
     norm.includes('inventario') ||
@@ -774,12 +821,12 @@ export async function processMedicalMessage(supabase, senderPhone, rawText, conf
     norm.includes('omeprazol') ||
     norm.includes('naproxeno') ||
     norm.includes('diclofenaco') ||
+    norm.includes('cafeaspirina') ||
     norm.includes('agotado')
   ) {
-    return { userProfile, reply: await handlePharmacyQuery(supabase, userProfile, text) }
+    return finalizeReply(await handlePharmacyQuery(supabase, userProfile, text))
   }
 
-  // 5. Intención: Lista general de pases médicos hoy
   const tokensLeft = extractSearchTokens(text)
   if (
     (norm.includes('quien') || norm.includes('quienes') || norm.includes('lista') || norm.includes('cuales') || norm.includes('todos') || norm.includes('pases')) &&
@@ -787,17 +834,12 @@ export async function processMedicalMessage(supabase, senderPhone, rawText, conf
     tokensLeft.length <= 1 &&
     !tokensLeft.some((t) => t.length >= 4 && !['quien', 'quienes', 'lista', 'todos', 'cuales', 'vigentes', 'activos', 'area', 'depto', 'departamento', 'gente', 'personal'].includes(t))
   ) {
-    return { userProfile, reply: await handlePasesVigentes(supabase, userProfile) }
+    return finalizeReply(await handlePasesVigentes(supabase, userProfile))
   }
 
-  // 6. Intención: Buscar a una persona específica ("donde esta jose zacarias arana", "zeferino nevarez", etc.)
   if (tokensLeft.length > 0) {
-    return { userProfile, reply: await handlePersonLookup(supabase, userProfile, text) }
+    return finalizeReply(await handlePersonLookup(supabase, userProfile, text))
   }
 
-  // Fallback amigable
-  return {
-    userProfile,
-    reply: `🤔 No entendí del todo tu mensaje.\n\n` + buildMenuMessage(userProfile),
-  }
+  return finalizeReply(`🤔 No entendí del todo tu mensaje.\n\n` + buildMenuMessage(userProfile))
 }
