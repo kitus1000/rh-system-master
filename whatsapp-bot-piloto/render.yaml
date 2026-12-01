@@ -5,6 +5,7 @@ services:
     rootDir: whatsapp-bot-piloto
     buildCommand: npm install --ignore-scripts
     startCommand: node bot.mjs
+    healthCheckPath: /api/health
     plan: free
     envVars:
       - key: NEXT_PUBLIC_SUPABASE_URL
