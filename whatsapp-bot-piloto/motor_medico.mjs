@@ -65,11 +65,28 @@ export function classifyPase(p) {
 }
 
 export function isPaseVigente(p) {
-  const today = new Date().toISOString().split('T')[0]
+  const todayStr = new Date().toISOString().split('T')[0]
   const est = String(p?.estatus || '').toUpperCase().trim()
   if (est === 'CERRADO' || est === 'CONCLUIDO' || est === 'RETORNADO' || est === 'CANCELADO') return false
-  if (p?.fecha_retorno && String(p.fecha_retorno).split('T')[0] < today) return false
-  return true
+
+  const cleanDate = (d) => (d ? String(d).split('T')[0] : '')
+  const retorno = cleanDate(p?.fecha_retorno)
+  if (retorno) {
+    return retorno >= todayStr
+  }
+
+  // Si fecha_retorno viene vacía (null), revisar la fecha más reciente del pase (cita, consulta, salida o creación).
+  // Si ya pasaron más de 10 días desde esa fecha sin fecha_retorno, es un pase histórico/vencido (NO vigente hoy).
+  const refDate =
+    cleanDate(p?.fecha_cita) ||
+    cleanDate(p?.fecha_consulta) ||
+    cleanDate(p?.fecha_salida) ||
+    cleanDate(p?.fecha_salida_unidad) ||
+    cleanDate(p?.creado_el)
+
+  if (!refDate) return false
+  const diffDays = Math.floor((new Date(todayStr + 'T12:00:00').getTime() - new Date(refDate + 'T12:00:00').getTime()) / 86400000)
+  return diffDays <= 10
 }
 
 const STOPWORDS = new Set([
@@ -655,24 +672,33 @@ async function buildSingleEmployeeReport(supabase, userProfile, emp) {
 
   if (activePass) {
     const tipo = classifyPase(activePass)
-    const destino = activePass.clinica_destino?.nombre || activePass.hospital_destino || 'Atención externa / Hospital'
-    lines.push(`🚨 *ESTATUS ACTUAL: CON ${tipo.toUpperCase()} VIGENTE*`)
+    const destino = activePass.clinica_destino?.nombre || activePass.unidad_se_refiere || activePass.hospital_destino || 'Atención externa / Hospital'
+    const pacienteNombre = activePass.pacientes?.nombre_completo || ''
+    lines.push(`🚨 *ESTATUS ACTUAL HOY: CON ${tipo.toUpperCase()} VIGENTE*`)
     lines.push(`• Folio: \`${activePass.folio || String(activePass.id_pase).slice(0, 8)}\``)
+    if (tipo.includes('Acompañante') && pacienteNombre) {
+      lines.push(`• Acompaña a familiar: *${pacienteNombre}* (${activePass.parentesco || activePass.pacientes?.parentesco || 'Familiar'})`)
+    }
     lines.push(`• Salida: *${formatFechaDMY(activePass.fecha_salida || activePass.fecha_salida_unidad || activePass.creado_el)}*`)
     lines.push(`• Retorno estimado: *${formatFechaDMY(activePass.fecha_retorno)}*`)
     lines.push(`• Destino: *${destino}*`)
-    if (activePass.acompanante && String(activePass.acompanante).toUpperCase() !== 'NO') {
-      lines.push(`• Acompañante: ${activePass.acompanante}`)
+    if (activePass.acompanante && String(activePass.acompanante).toUpperCase() !== 'NO' && String(activePass.acompanante).toUpperCase() !== 'NO REQUIERE') {
+      lines.push(`• Acompañante registrado: ${activePass.acompanante}`)
     }
-    if (userProfile.rol === 'ADMIN_MEDICO' && activePass.motivo) {
-      lines.push(`• Motivo clínico: ${activePass.motivo}`)
+    if (userProfile.rol === 'ADMIN_MEDICO' && (activePass.motivo || activePass.padecimiento_actual)) {
+      lines.push(`• Motivo clínico: ${activePass.motivo || activePass.padecimiento_actual}`)
     }
   } else {
-    lines.push(`✅ *ESTATUS MÉDICO HOY: SIN PASE MÉDICO ACTIVO*`)
-    lines.push(`_(No tiene traslado ni ausencia médica abierta en este momento — disponible en su departamento)._`)
+    lines.push(`✅ *ESTATUS MÉDICO HOY (${formatFechaDMY(new Date().toISOString().split('T')[0])}): SIN PASE MÉDICO ACTIVO*`)
+    lines.push(`_(No tiene ningún pase médico ni ausencia médica vigente hoy — disponible en su departamento)._`)
     if (latestPass) {
+      const tipoHist = classifyPase(latestPass)
+      const pacHist = latestPass.pacientes?.nombre_completo
+      const fechaHist = formatFechaDMY(latestPass.fecha_retorno || latestPass.fecha_salida || latestPass.fecha_salida_unidad || latestPass.creado_el)
       lines.push(
-        `• Último pase registrado: \`${latestPass.folio || 'S/F'}\` (${classifyPase(latestPass)}) — Retornó/Venció el ${formatFechaDMY(latestPass.fecha_retorno || latestPass.fecha_salida)}`
+        `• 📜 Único registro histórico pasado (YA VENCIDO): \`${latestPass.folio || 'S/F'}\` (${tipoHist}${
+          tipoHist.includes('Acompañante') && pacHist ? ` de ${pacHist}` : ''
+        }) del ${fechaHist} — ya no está vigente hoy.`
       )
     }
   }

@@ -150,6 +150,22 @@ export default function ConsultaMedicaPortal() {
                 badgeClass: 'bg-orange-100 text-orange-800 border-orange-300 font-bold'
             }
         }
+
+        // Si no tiene fecha_retorno pero su fecha de salida/consulta fue hace más de 10 días, marcar como vencido histórico
+        if (!p.fecha_retorno) {
+            const refRaw = p.fecha_cita || p.fecha_consulta || p.fecha_salida || p.fecha_salida_unidad || p.creado_el
+            const refDate = refRaw ? String(refRaw).split('T')[0] : ''
+            if (refDate) {
+                const diffDays = Math.floor((new Date(today + 'T12:00:00').getTime() - new Date(refDate + 'T12:00:00').getTime()) / 86400000)
+                if (diffDays > 10) {
+                    return {
+                        isClosed: true,
+                        label: 'VIGENCIA VENCIDA (HISTÓRICO)',
+                        badgeClass: 'bg-orange-100 text-orange-800 border-orange-300 font-bold'
+                    }
+                }
+            }
+        }
         
         return {
             isClosed: false,
