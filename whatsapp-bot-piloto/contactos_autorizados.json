@@ -1,0 +1,22 @@
+{
+  "modo_prueba_abierta": true,
+  "nota_modo_prueba": "Cuando modo_prueba_abierta es true, cualquier número que escriba puede probar como Administrador/Médico aunque aún no lo registres. Ponlo en false para activar el candado estricto por número y jerarquía.",
+  "contactos": [
+    {
+      "nombre": "Administrador Piloto RH / Clínica",
+      "telefono": "5216180000000",
+      "rol": "ADMIN_MEDICO",
+      "departamento": "TODOS",
+      "activo": true,
+      "notas": "Reemplaza este teléfono con tu Celular 1 desde el panel http://localhost:3099"
+    },
+    {
+      "nombre": "Ing. Alberto (Ejemplo Jefe de Mina)",
+      "telefono": "5216180000001",
+      "rol": "JEFE_DEPARTAMENTO",
+      "departamento": "MINA",
+      "activo": true,
+      "notas": "Solo puede consultar personal y pases médicos de su departamento (MINA), sin diagnósticos privados"
+    }
+  ]
+}

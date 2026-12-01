@@ -1,0 +1,19 @@
+{
+  "name": "whatsapp-bot-piloto-bacis",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Piloto de WhatsApp Bacís (Módulo Médico) vinculado por QR con Wi-Fi",
+  "scripts": {
+    "start": "node bot.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.98.0",
+    "@whiskeysockets/baileys": "^7.0.0",
+    "dotenv": "^17.3.1",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0",
+    "rh-system": "file:.."
+  }
+}

@@ -1,0 +1,413 @@
+import fs from 'fs'
+import http from 'http'
+import path from 'path'
+import { fileURLToPath } from 'url'
+import dotenv from 'dotenv'
+import pino from 'pino'
+import QRCode from 'qrcode'
+import qrcodeTerminal from 'qrcode-terminal'
+import makeWASocket, {
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+  useMultiFileAuthState,
+} from '@whiskeysockets/baileys'
+import { createClient } from '@supabase/supabase-js'
+import {
+  cleanPhoneDigits,
+  loadContactsConfig,
+  processMedicalMessage,
+  saveContactsConfig,
+} from './motor_medico.mjs'
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+const ROOT_ENV = path.resolve(__dirname, '..', '.env.local')
+const CONFIG_PATH = path.join(__dirname, 'contactos_autorizados.json')
+const AUTH_DIR = path.join(__dirname, 'sesion_whatsapp')
+const QR_PNG_PATH = path.join(__dirname, 'qr_actual.png')
+const PORT = 3099
+
+dotenv.config({ path: ROOT_ENV })
+
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+
+if (!SUPABASE_URL || !SUPABASE_KEY) {
+  console.error('❌ No se encontraron NEXT_PUBLIC_SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY en .env.local')
+  process.exit(1)
+}
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY)
+
+const state = {
+  status: 'INICIANDO',
+  qrDataUrl: '',
+  connectedPhone: '',
+  connectedName: '',
+  lastError: '',
+  logs: [],
+}
+
+function addLog(tipo, de, texto, respuesta = '') {
+  state.logs.unshift({
+    hora: new Date().toLocaleTimeString('es-MX'),
+    tipo,
+    de,
+    texto,
+    respuesta,
+  })
+  if (state.logs.length > 40) state.logs.length = 40
+}
+
+let sock = null
+let reconnectTimer = null
+
+async function startWhatsAppSocket() {
+  try {
+    state.status = 'CONECTANDO_WHATSAPP'
+    state.lastError = ''
+    const { state: authState, saveCreds } = await useMultiFileAuthState(AUTH_DIR)
+    const { version } = await fetchLatestBaileysVersion()
+
+    sock = makeWASocket({
+      version,
+      auth: authState,
+      logger: pino({ level: 'silent' }),
+      browser: ['Plataforma Medica Bacis', 'Chrome', '1.0.0'],
+      syncFullHistory: false,
+    })
+
+    sock.ev.on('creds.update', saveCreds)
+
+    sock.ev.on('connection.update', async (update) => {
+      const { connection, lastDisconnect, qr } = update
+
+      if (qr) {
+        state.status = 'ESPERANDO_QR'
+        state.qrDataUrl = await QRCode.toDataURL(qr, { width: 320, margin: 2 })
+        await QRCode.toFile(QR_PNG_PATH, qr, { width: 420, margin: 2 })
+        console.log('\n📱 ESCANEA ESTE CÓDIGO QR CON TU CELULAR 2 (WhatsApp -> Dispositivos vinculados):\n')
+        qrcodeTerminal.generate(qr, { small: true })
+        console.log(`\n🌐 También puedes escanearlo en grande abriendo: http://localhost:${PORT}\n`)
+        addLog('QR', 'SISTEMA', 'Nuevo código QR generado (escanea con tu Celular 2)')
+      }
+
+      if (connection === 'open') {
+        state.status = 'CONECTADO'
+        state.qrDataUrl = ''
+        state.connectedPhone = cleanPhoneDigits(sock?.user?.id || '')
+        state.connectedName = sock?.user?.name || 'WhatsApp Bacís Piloto'
+        console.log(`\n✅ ¡WHATSAPP CONECTADO EXITOSAMENTE! Línea activa: +${state.connectedPhone} (${state.connectedName})`)
+        addLog('SISTEMA', `+${state.connectedPhone}`, '¡Bot conectado por Wi-Fi y listo para responder consultas médicas!')
+      }
+
+      if (connection === 'close') {
+        const statusCode = lastDisconnect?.error?.output?.statusCode
+        const shouldReconnect = statusCode !== DisconnectReason.loggedOut
+        state.status = shouldReconnect ? 'RECONECTANDO' : 'DESCONECTADO_SESION_CERRADA'
+        state.lastError = lastDisconnect?.error?.message || `Código ${statusCode || 'desconocido'}`
+        addLog('AVISO', 'SISTEMA', `Conexión cerrada (${state.lastError}). ${shouldReconnect ? 'Reintentando...' : 'Escanea QR nuevamente.'}`)
+
+        if (shouldReconnect) {
+          clearTimeout(reconnectTimer)
+          reconnectTimer = setTimeout(startWhatsAppSocket, 4000)
+        }
+      }
+    })
+
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify') return
+      for (const msg of messages) {
+        try {
+          if (!msg.message || msg.key.fromMe) continue
+          const remoteJid = msg.key.remoteJid || ''
+          // Ignorar grupos y estados (solo chats 1 a 1 privados)
+          if (!remoteJid || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') continue
+
+          const text =
+            msg.message.conversation ||
+            msg.message.extendedTextMessage?.text ||
+            msg.message.imageMessage?.caption ||
+            ''
+
+          if (!text.trim()) continue
+
+          const senderPhone = cleanPhoneDigits(msg.key.remoteJidAlt || remoteJid)
+          console.log(`📩 [${senderPhone}] -> ${text}`)
+
+          const result = await processMedicalMessage(supabase, senderPhone, text, CONFIG_PATH)
+          await sock.sendMessage(remoteJid, { text: result.reply })
+
+          console.log(`🤖 Respuesta enviada a ${result.userProfile.nombre} (${result.userProfile.rol})`)
+          addLog(
+            'WHATSAPP',
+            `${result.userProfile.nombre} (+${senderPhone}) [${result.userProfile.rol}]`,
+            text,
+            result.reply
+          )
+        } catch (err) {
+          console.error('Error procesando mensaje entrante:', err)
+          addLog('ERROR', 'SISTEMA', err.message || 'Error al responder mensaje')
+        }
+      }
+    })
+  } catch (err) {
+    state.status = 'ERROR_CONEXION'
+    state.lastError = err.message || String(err)
+    console.error('❌ Error iniciando conexión WhatsApp:', err.message)
+    addLog('ERROR', 'SISTEMA', state.lastError)
+  }
+}
+
+function renderPanelHtml() {
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Piloto WhatsApp Médico — Grupo Minero Bacís</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #09090b; color: #f4f4f5; margin: 0; padding: 20px; }
+    .wrap { max-width: 1120px; margin: 0 auto; display: grid; gap: 18px; }
+    .card { background: #18181b; border: 1px solid #27272a; border-radius: 18px; padding: 20px; }
+    .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 3px solid #f59e0b; }
+    .badge { display: inline-block; padding: 6px 12px; border-radius: 999px; font-weight: 800; font-size: 12px; }
+    .ok { background: #064e3b; color: #6ee7b7; }
+    .warn { background: #78350f; color: #fde68a; }
+    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 18px; }
+    h1, h2, h3 { margin: 0 0 8px 0; }
+    input, select, button { border-radius: 10px; border: 1px solid #3f3f46; padding: 10px 12px; font-size: 13px; }
+    input, select { background: #09090b; color: #fff; width: 100%; box-sizing: border-box; }
+    button { background: #f59e0b; color: #09090b; font-weight: 800; cursor: pointer; border: none; }
+    button:hover { background: #fbbf24; }
+    button.sec { background: #27272a; color: #f4f4f5; }
+    .qr-box { background: #fff; border-radius: 16px; padding: 14px; display: inline-block; text-align: center; }
+    .log-item { background: #09090b; border: 1px solid #27272a; border-radius: 12px; padding: 12px; margin-bottom: 10px; font-size: 13px; }
+    .reply { background: #052e16; border: 1px solid #166534; color: #dcfce7; padding: 10px; border-radius: 10px; white-space: pre-wrap; margin-top: 8px; font-size: 12px; }
+    .contact-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #09090b; border: 1px solid #27272a; padding: 10px 12px; border-radius: 10px; margin-bottom: 8px; font-size: 13px; }
+    .muted { color: #a1a1aa; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card header">
+      <div>
+        <div style="color:#fbbf24;font-size:11px;font-weight:800;letter-spacing:1px;">GRUPO MINERO BACÍS • PILOTO WHATSAPP (PURO WI-FI)</div>
+        <h1>🏥 Plataforma Integral Médica por WhatsApp</h1>
+        <div class="muted">Vincula tu <b>Celular 2</b> escaneando el QR y pregunta desde tu <b>Celular 1</b> (sin señal telefónica).</div>
+      </div>
+      <div id="statusBadge" class="badge warn">Cargando estado...</div>
+    </div>
+
+    <div class="grid2">
+      <!-- PANEL QR -->
+      <div class="card">
+        <h2>1. Vincular Celular 2 (Bot WhatsApp)</h2>
+        <p class="muted">En tu <b>Celular 2</b> abre WhatsApp &rarr; <b>⋮ Menú &rarr; Dispositivos vinculados &rarr; Vincular un dispositivo</b> y escanea:</p>
+        <div id="qrArea" style="text-align:center; padding: 14px 0;">Cargando QR...</div>
+      </div>
+
+      <!-- SIMULADOR DIRECTO -->
+      <div class="card">
+        <h2>2. Probar Pregunta Médica Aquí Mismo</h2>
+        <p class="muted">Prueba preguntas reales contra tu base de datos de Supabase (ej: <i>"donde esta jose zacarias arana"</i>, <i>"quien tiene pase hoy"</i>, <i>"stock bajo"</i>):</p>
+        <div style="display:grid; gap:10px; margin-top:10px;">
+          <input id="simPhone" placeholder="Teléfono de prueba (ej. 5216180000000 o el del Ing. Alberto)" value="5216180000000" />
+          <input id="simText" placeholder="Escribe la pregunta..." value="donde esta jose zacarias arana" />
+          <button onclick="runSim()">Enviar Pregunta de Prueba</button>
+          <div id="simResult" class="reply" style="display:none;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- DIRECTORIO DE PERMISOS Y JERARQUÍAS -->
+    <div class="card">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
+        <div>
+          <h2>3. Teléfonos Autorizados y Jerarquías</h2>
+          <div class="muted">Registra el celular de cada jefe o médico para definir qué puede consultar.</div>
+        </div>
+        <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer;">
+          <input type="checkbox" id="openModeToggle" style="width:auto;" onchange="toggleOpenMode()" />
+          <span><b>Modo Prueba Abierta</b> (contesta a cualquier celular que te escriba)</span>
+        </label>
+      </div>
+
+      <div id="contactsList"></div>
+
+      <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:8px; margin-top:12px; padding-top:12px; border-top:1px solid #27272a;">
+        <input id="newName" placeholder="Nombre (ej. Ing. Alberto)" />
+        <input id="newPhone" placeholder="Celular 10 dígitos (ej. 6181234567)" />
+        <select id="newRole">
+          <option value="ADMIN_MEDICO">Médico / RH (Acceso Total Clínica)</option>
+          <option value="JEFE_DEPARTAMENTO">Jefe de Departamento (Solo su área)</option>
+          <option value="TRABAJADOR">Trabajador (Solo sus datos)</option>
+        </select>
+        <input id="newDept" placeholder="Departamento (ej. MINA o TODOS)" value="MINA" />
+        <button onclick="addContact()">+ Agregar Celular</button>
+      </div>
+    </div>
+
+    <!-- REGISTRO EN VIVO -->
+    <div class="card">
+      <h2>4. Conversaciones en Vivo</h2>
+      <div id="logsArea" class="muted">Esperando mensajes...</div>
+    </div>
+  </div>
+
+  <script>
+    async function refreshState() {
+      const res = await fetch('/api/status');
+      const data = await res.json();
+      const badge = document.getElementById('statusBadge');
+      if (data.status === 'CONECTADO') {
+        badge.className = 'badge ok';
+        badge.textContent = '✅ CONECTADO (+' + data.connectedPhone + ')';
+        document.getElementById('qrArea').innerHTML =
+          '<div style="padding:24px;background:#052e16;border:1px solid #166534;border-radius:14px;color:#bbf7d0;">' +
+          '<h3>✅ ¡Celular 2 Vinculado!</h3>' +
+          '<p>Línea bot activa: <b>+' + data.connectedPhone + '</b><br/>Ahora mándale un WhatsApp desde tu <b>Celular 1</b> diciendo <i>"Hola"</i> o <i>"donde esta jose zacarias arana"</i>.</p>' +
+          '</div>';
+      } else if (data.qrDataUrl) {
+        badge.className = 'badge warn';
+        badge.textContent = '📱 ESPERANDO ESCANEO QR';
+        document.getElementById('qrArea').innerHTML =
+          '<div class="qr-box"><img src="' + data.qrDataUrl + '" width="260" height="260" /></div>';
+      } else {
+        badge.className = 'badge warn';
+        badge.textContent = '⏳ ' + data.status;
+        document.getElementById('qrArea').innerHTML = '<div class="muted">' + (data.lastError || 'Conectando con WhatsApp por Wi-Fi...') + '</div>';
+      }
+
+      document.getElementById('openModeToggle').checked = Boolean(data.config?.modo_prueba_abierta);
+      const list = data.config?.contactos || [];
+      document.getElementById('contactsList').innerHTML = list.map((c, idx) =>
+        '<div class="contact-row"><div><b>' + c.nombre + '</b> — <code>' + c.telefono + '</code><br/><span class="muted">Jerarquía: <b>' + c.rol + '</b> | Depto: <b>' + c.departamento + '</b></span></div>' +
+        '<button class="sec" onclick="delContact(' + idx + ')">Quitar</button></div>'
+      ).join('') || '<div class="muted">Sin contactos manuales aún.</div>';
+
+      document.getElementById('logsArea').innerHTML = (data.logs || []).map((l) =>
+        '<div class="log-item"><div><b>[' + l.hora + '] ' + l.de + '</b></div><div>💬 ' + l.texto + '</div>' +
+        (l.respuesta ? '<div class="reply">' + l.respuesta + '</div>' : '') + '</div>'
+      ).join('') || '<div class="muted">Aún no llegan mensajes.</div>';
+    }
+
+    async function runSim() {
+      const phone = document.getElementById('simPhone').value;
+      const text = document.getElementById('simText').value;
+      const res = await fetch('/api/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, text })
+      });
+      const data = await res.json();
+      const box = document.getElementById('simResult');
+      box.style.display = 'block';
+      box.textContent = '[Detectado: ' + data.userProfile.nombre + ' | ' + data.userProfile.rol + ']\\n\\n' + data.reply;
+      refreshState();
+    }
+
+    async function toggleOpenMode() {
+      const val = document.getElementById('openModeToggle').checked;
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'toggle_open', value: val })
+      });
+      refreshState();
+    }
+
+    async function addContact() {
+      const nombre = document.getElementById('newName').value.trim();
+      const telefono = document.getElementById('newPhone').value.trim();
+      const rol = document.getElementById('newRole').value;
+      const departamento = document.getElementById('newDept').value.trim() || 'TODOS';
+      if (!nombre || !telefono) return alert('Escribe nombre y teléfono');
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'add', contact: { nombre, telefono, rol, departamento, activo: true } })
+      });
+      document.getElementById('newName').value = '';
+      document.getElementById('newPhone').value = '';
+      refreshState();
+    }
+
+    async function delContact(index) {
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete', index })
+      });
+      refreshState();
+    }
+
+    refreshState();
+    setInterval(refreshState, 3000);
+  </script>
+</body>
+</html>`
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    if (req.method === 'GET' && req.url === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(renderPanelHtml())
+      return
+    }
+
+    if (req.method === 'GET' && req.url === '/api/status') {
+      const config = loadContactsConfig(CONFIG_PATH)
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ ...state, config }))
+      return
+    }
+
+    if (req.method === 'POST' && req.url === '/api/simulate') {
+      let body = ''
+      req.on('data', (chunk) => (body += chunk))
+      req.on('end', async () => {
+        const { phone, text } = JSON.parse(body || '{}')
+        const result = await processMedicalMessage(supabase, phone || '5216180000000', text || 'hola', CONFIG_PATH)
+        addLog('PRUEBA_WEB', `${result.userProfile.nombre} [${result.userProfile.rol}]`, text, result.reply)
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify(result))
+      })
+      return
+    }
+
+    if (req.method === 'POST' && req.url === '/api/config') {
+      let body = ''
+      req.on('data', (chunk) => (body += chunk))
+      req.on('end', () => {
+        const payload = JSON.parse(body || '{}')
+        const cfg = loadContactsConfig(CONFIG_PATH)
+        if (payload.action === 'toggle_open') {
+          cfg.modo_prueba_abierta = Boolean(payload.value)
+        } else if (payload.action === 'add' && payload.contact) {
+          cfg.contactos = cfg.contactos || []
+          cfg.contactos.push(payload.contact)
+        } else if (payload.action === 'delete' && typeof payload.index === 'number') {
+          cfg.contactos = (cfg.contactos || []).filter((_, i) => i !== payload.index)
+        }
+        saveContactsConfig(CONFIG_PATH, cfg)
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, config: cfg }))
+      })
+      return
+    }
+
+    res.writeHead(404)
+    res.end('Not found')
+  } catch (err) {
+    res.writeHead(500, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: err.message }))
+  }
+})
+
+server.listen(PORT, () => {
+  console.log(`\n🚀 Panel Piloto WhatsApp Bacís corriendo en: http://localhost:${PORT}`)
+  console.log('📡 Iniciando conexión con WhatsApp por Wi-Fi...\n')
+  startWhatsAppSocket()
+})

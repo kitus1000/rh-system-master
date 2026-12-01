@@ -1,0 +1,5 @@
+node_modules/
+sesion_whatsapp/
+qr_actual.png
+test_motor.mjs
+*.log
