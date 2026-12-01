@@ -107,7 +107,75 @@ export async function resolveSenderProfile(supabase, senderPhone, configPath) {
   const cfg = loadContactsConfig(configPath)
   const digits = cleanPhoneDigits(senderPhone)
 
-  // 1. Buscar en contactos autorizados del bot (Jefes, Médicos, Dirección RH)
+  // 1. Buscar primero en la tabla `perfiles` (pantalla "Usuarios" de la App Web)
+  if (digits.length >= 10) {
+    const last10 = digits.slice(-10)
+    const [perfRes, deptRes] = await Promise.all([
+      supabase
+        .from('perfiles')
+        .select('id, nombre_completo, rol, id_departamento, departamentos_autorizados, telefono_consultorio, cat_departamentos(departamento)'),
+      supabase.from('cat_departamentos').select('id_departamento, departamento'),
+    ])
+
+    const deptNameById = new Map((deptRes.data || []).map((d) => [String(d.id_departamento), d.departamento]))
+    const matchedPerfil = (perfRes.data || []).find((u) => phoneMatches(u.telefono_consultorio || '', last10))
+
+    if (matchedPerfil) {
+      const rolRaw = String(matchedPerfil.rol || '').toUpperCase()
+      let botRole = 'JEFE_DEPARTAMENTO'
+      if (
+        rolRaw.includes('ADMIN') ||
+        rolRaw.includes('RECURSOS HUMANOS') ||
+        rolRaw.includes('RH') ||
+        rolRaw.includes('MEDICO') ||
+        rolRaw.includes('MÉDICO')
+      ) {
+        botRole = 'ADMIN_MEDICO'
+      } else if (
+        rolRaw.includes('JEFE') ||
+        rolRaw.includes('SUPERINTENDENTE') ||
+        rolRaw.includes('SUPERVISOR')
+      ) {
+        botRole = 'JEFE_DEPARTAMENTO'
+      } else {
+        botRole = 'TRABAJADOR'
+      }
+
+      const deptNames = new Set()
+      if (matchedPerfil.cat_departamentos?.departamento) {
+        deptNames.add(String(matchedPerfil.cat_departamentos.departamento).toUpperCase())
+      }
+      if (matchedPerfil.id_departamento && deptNameById.has(String(matchedPerfil.id_departamento))) {
+        deptNames.add(String(deptNameById.get(String(matchedPerfil.id_departamento))).toUpperCase())
+      }
+      if (Array.isArray(matchedPerfil.departamentos_autorizados)) {
+        matchedPerfil.departamentos_autorizados.forEach((dId) => {
+          const name = deptNameById.get(String(dId))
+          if (name) deptNames.add(String(name).toUpperCase())
+        })
+      }
+
+      const deptoScope =
+        botRole === 'ADMIN_MEDICO'
+          ? 'TODOS'
+          : deptNames.size > 0
+          ? Array.from(deptNames).join(', ')
+          : 'TODOS'
+
+      return {
+        authorized: true,
+        source: 'USUARIOS_APP_WEB',
+        nombre: matchedPerfil.nombre_completo || 'Usuario Sistema',
+        rol: botRole,
+        rolOriginal: matchedPerfil.rol || botRole,
+        departamento: deptoScope,
+        telefono: digits,
+        empleado: null,
+      }
+    }
+  }
+
+  // 2. Buscar en contactos autorizados del panel local del bot (http://localhost:3099)
   const matchedContact = (cfg.contactos || []).find(
     (c) => c.activo !== false && phoneMatches(c.telefono, digits)
   )
@@ -123,8 +191,8 @@ export async function resolveSenderProfile(supabase, senderPhone, configPath) {
     }
   }
 
-  // 2. Buscar en la tabla `empleados` por teléfono (para trabajadores registrados)
-  if (digits.length >= 10) {
+  // 3. Opcional: buscar en tabla `empleados` SOLO si se activó `permitir_tabla_empleados`
+  if (cfg.permitir_tabla_empleados && digits.length >= 10) {
     const last10 = digits.slice(-10)
     const { data: emps } = await supabase
       .from('empleados')
@@ -154,7 +222,7 @@ export async function resolveSenderProfile(supabase, senderPhone, configPath) {
     }
   }
 
-  // 3. Si el modo prueba abierta está activo, permitir probar como ADMIN_MEDICO
+  // 4. Si el modo prueba abierta está activo, permitir probar como ADMIN_MEDICO
   if (cfg.modo_prueba_abierta) {
     return {
       authorized: true,
@@ -630,11 +698,21 @@ async function buildSingleEmployeeReport(supabase, userProfile, emp) {
 }
 
 export async function processMedicalMessage(supabase, senderPhone, rawText, configPath) {
+  const cfg = loadContactsConfig(configPath)
   const userProfile = await resolveSenderProfile(supabase, senderPhone, configPath)
 
   if (!userProfile.authorized) {
+    // Modo silencioso por defecto: si no tiene celular registrado, NO contesta absolutamente nada
+    if (cfg.silenciar_no_registrados !== false) {
+      return {
+        userProfile,
+        ignored: true,
+        reply: null,
+      }
+    }
     return {
       userProfile,
+      ignored: false,
       reply: [
         `🔒 *Acceso Restringido — Grupo Minero Bacís*`,
         ``,

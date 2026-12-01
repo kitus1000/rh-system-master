@@ -4,7 +4,8 @@ import { createClient } from '@supabase/supabase-js'
 export async function POST(req: Request) {
     try {
         const body = await req.json()
-        const { email, password, nombre_completo, rol, id_departamento, departamentos_autorizados, id_empresa_contratista } = body
+        const { email, password, nombre_completo, rol, id_departamento, departamentos_autorizados, id_empresa_contratista, telefono_consultorio } = body
+        const cleanPhone = String(telefono_consultorio || '').replace(/\D/g, '') || null
 
         const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
         const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
@@ -36,7 +37,8 @@ export async function POST(req: Request) {
                 user_metadata: {
                     full_name: nombre_completo,
                     rol,
-                    id_empresa_contratista: id_empresa_contratista || null
+                    id_empresa_contratista: id_empresa_contratista || null,
+                    telefono_whatsapp: cleanPhone
                 }
             })
             if (authError) {
@@ -82,6 +84,7 @@ export async function POST(req: Request) {
             nombre_completo: finalNombre,
             rol: isChofer ? 'Chofer' : rol,
             email: email || null,
+            telefono_consultorio: cleanPhone,
             id_departamento: id_departamento || null,
             departamentos_autorizados: departamentos_autorizados || []
         }
@@ -126,6 +129,7 @@ export async function POST(req: Request) {
                     id: userId,
                     nombre_completo: taggedNombre,
                     rol: fallbackRol,
+                    telefono_consultorio: cleanPhone,
                     id_departamento: id_departamento || null,
                     departamentos_autorizados: departamentos_autorizados || []
                 }])

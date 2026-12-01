@@ -4,7 +4,8 @@ import { createClient } from '@supabase/supabase-js'
 export async function POST(req: Request) {
     try {
         const body = await req.json()
-        const { userId, email, nombre_completo, rol, id_departamento, departamentos_autorizados, password, id_empresa_contratista } = body
+        const { userId, email, nombre_completo, rol, id_departamento, departamentos_autorizados, password, id_empresa_contratista, telefono_consultorio } = body
+        const cleanPhone = telefono_consultorio !== undefined ? (String(telefono_consultorio || '').replace(/\D/g, '') || null) : undefined
 
         if (!userId) {
             return NextResponse.json({ error: 'Falta userId' }, { status: 400 })
@@ -31,7 +32,8 @@ export async function POST(req: Request) {
                 user_metadata: {
                     full_name: nombre_completo,
                     rol,
-                    ...(id_empresa_contratista !== undefined ? { id_empresa_contratista } : {})
+                    ...(id_empresa_contratista !== undefined ? { id_empresa_contratista } : {}),
+                    ...(cleanPhone !== undefined ? { telefono_whatsapp: cleanPhone } : {})
                 }
             }
             if (email && email.trim() !== '') {
@@ -62,6 +64,9 @@ export async function POST(req: Request) {
             rol: isChofer ? 'Chofer' : rol,
             id_departamento: id_departamento || null,
             departamentos_autorizados: departamentos_autorizados || []
+        }
+        if (cleanPhone !== undefined) {
+            updatePayload.telefono_consultorio = cleanPhone
         }
         if (email && email.trim() !== '') {
             updatePayload.email = email.trim()
@@ -108,6 +113,7 @@ export async function POST(req: Request) {
                 .update({
                     nombre_completo: taggedNombre,
                     rol: fallbackRol,
+                    ...(cleanPhone !== undefined ? { telefono_consultorio: cleanPhone } : {}),
                     id_departamento: id_departamento || null,
                     departamentos_autorizados: departamentos_autorizados || []
                 })

@@ -136,9 +136,22 @@ async function startWhatsAppSocket() {
           console.log(`📩 [${senderPhone}] -> ${text}`)
 
           const result = await processMedicalMessage(supabase, senderPhone, text, CONFIG_PATH)
+
+          // Si el número no está registrado, guardar silencio total (NO contestar nada)
+          if (result.ignored || !result.reply) {
+            console.log(`🔇 [IGNORADO - SIN RESPUESTA] Número no registrado: +${senderPhone}`)
+            addLog(
+              'IGNORADO',
+              `🔇 No registrado (+${senderPhone})`,
+              text,
+              '(Silencio total — no se envió respuesta porque este celular no está dado de alta en Usuarios ni en Contactos Autorizados)'
+            )
+            continue
+          }
+
           await sock.sendMessage(remoteJid, { text: result.reply })
 
-          console.log(`🤖 Respuesta enviada a ${result.userProfile.nombre} (${result.userProfile.rol})`)
+          console.log(`🤖 Respuesta enviada a ${result.userProfile.nombre} (${result.userProfile.rol} via ${result.userProfile.source})`)
           addLog(
             'WHATSAPP',
             `${result.userProfile.nombre} (+${senderPhone}) [${result.userProfile.rol}]`,
@@ -303,7 +316,9 @@ function renderPanelHtml() {
       const data = await res.json();
       const box = document.getElementById('simResult');
       box.style.display = 'block';
-      box.textContent = '[Detectado: ' + data.userProfile.nombre + ' | ' + data.userProfile.rol + ']\\n\\n' + data.reply;
+      box.textContent = data.ignored || !data.reply
+        ? '[🔇 SILENCIO TOTAL — Número no registrado (' + data.userProfile.telefono + '). El bot NO enviaría ninguna respuesta.]'
+        : '[Detectado: ' + data.userProfile.nombre + ' | ' + data.userProfile.rol + ' (' + data.userProfile.source + ')]\\n\\n' + data.reply;
       refreshState();
     }
 
