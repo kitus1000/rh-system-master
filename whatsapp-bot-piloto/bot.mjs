@@ -25,9 +25,10 @@ const ROOT_ENV = path.resolve(__dirname, '..', '.env.local')
 const CONFIG_PATH = path.join(__dirname, 'contactos_autorizados.json')
 const AUTH_DIR = path.join(__dirname, 'sesion_whatsapp')
 const QR_PNG_PATH = path.join(__dirname, 'qr_actual.png')
-const PORT = 3099
+const PORT = Number(process.env.PORT || 3099)
 
 dotenv.config({ path: ROOT_ENV })
+dotenv.config()
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
@@ -61,13 +62,34 @@ function addLog(tipo, de, texto, respuesta = '') {
 
 let sock = null
 let reconnectTimer = null
+let isConnecting = false
+
+function scheduleReconnect(delayMs = 8000, reason = '') {
+  clearTimeout(reconnectTimer)
+  reconnectTimer = setTimeout(() => {
+    startWhatsAppSocket()
+  }, delayMs)
+  if (reason) {
+    console.log(`🔄 Reconexión automática programada en ${Math.round(delayMs / 1000)}s (${reason})`)
+  }
+}
 
 async function startWhatsAppSocket() {
+  if (isConnecting) return
+  isConnecting = true
   try {
     state.status = 'CONECTANDO_WHATSAPP'
     state.lastError = ''
     const { state: authState, saveCreds } = await useMultiFileAuthState(AUTH_DIR)
-    const { version } = await fetchLatestBaileysVersion()
+
+    // Si el internet acaba de volver o falla consultar la última versión, usar versión estable de respaldo
+    let version = [2, 3000, 1020608496]
+    try {
+      const latest = await fetchLatestBaileysVersion()
+      if (latest?.version) version = latest.version
+    } catch {
+      console.log('⚠️ Usando versión estable local de WhatsApp mientras estabiliza internet...')
+    }
 
     sock = makeWASocket({
       version,
@@ -75,6 +97,8 @@ async function startWhatsAppSocket() {
       logger: pino({ level: 'silent' }),
       browser: ['Plataforma Medica Bacis', 'Chrome', '1.0.0'],
       syncFullHistory: false,
+      connectTimeoutMs: 30000,
+      keepAliveIntervalMs: 25000,
     })
 
     sock.ev.on('creds.update', saveCreds)
@@ -93,24 +117,25 @@ async function startWhatsAppSocket() {
       }
 
       if (connection === 'open') {
+        isConnecting = false
         state.status = 'CONECTADO'
         state.qrDataUrl = ''
         state.connectedPhone = cleanPhoneDigits(sock?.user?.id || '')
         state.connectedName = sock?.user?.name || 'WhatsApp Bacís Piloto'
         console.log(`\n✅ ¡WHATSAPP CONECTADO EXITOSAMENTE! Línea activa: +${state.connectedPhone} (${state.connectedName})`)
-        addLog('SISTEMA', `+${state.connectedPhone}`, '¡Bot conectado por Wi-Fi y listo para responder consultas médicas!')
+        addLog('SISTEMA', `+${state.connectedPhone}`, '¡Bot conectado y listo para responder consultas médicas!')
       }
 
       if (connection === 'close') {
+        isConnecting = false
         const statusCode = lastDisconnect?.error?.output?.statusCode
         const shouldReconnect = statusCode !== DisconnectReason.loggedOut
         state.status = shouldReconnect ? 'RECONECTANDO' : 'DESCONECTADO_SESION_CERRADA'
-        state.lastError = lastDisconnect?.error?.message || `Código ${statusCode || 'desconocido'}`
-        addLog('AVISO', 'SISTEMA', `Conexión cerrada (${state.lastError}). ${shouldReconnect ? 'Reintentando...' : 'Escanea QR nuevamente.'}`)
+        state.lastError = lastDisconnect?.error?.message || `Código ${statusCode || 'sin internet'}`
+        addLog('AVISO', 'SISTEMA', `Conexión caída (${state.lastError}). ${shouldReconnect ? 'Reintentando automáticamente...' : 'Escanea QR nuevamente.'}`)
 
         if (shouldReconnect) {
-          clearTimeout(reconnectTimer)
-          reconnectTimer = setTimeout(startWhatsAppSocket, 4000)
+          scheduleReconnect(6000, state.lastError)
         }
       }
     })
@@ -165,12 +190,21 @@ async function startWhatsAppSocket() {
       }
     })
   } catch (err) {
-    state.status = 'ERROR_CONEXION'
+    isConnecting = false
+    state.status = 'RECONECTANDO_SIN_INTERNET'
     state.lastError = err.message || String(err)
-    console.error('❌ Error iniciando conexión WhatsApp:', err.message)
-    addLog('ERROR', 'SISTEMA', state.lastError)
+    console.error('⚠️ Sin internet o error conectando a WhatsApp (reintentando automáticamente en 8s):', err.message)
+    addLog('AVISO', 'SISTEMA', `Sin internet (${state.lastError}) — reintentando automáticamente cada 8 segundos...`)
+    scheduleReconnect(8000, 'esperando retorno de internet')
   }
 }
+
+// Guardián de reconexión: si el internet regresó después de un corte largo, fuerza reconexión
+setInterval(() => {
+  if (state.status !== 'CONECTADO' && state.status !== 'ESPERANDO_QR' && state.status !== 'DESCONECTADO_SESION_CERRADA' && !isConnecting) {
+    startWhatsAppSocket()
+  }
+}, 20000)
 
 function renderPanelHtml() {
   return `<!DOCTYPE html>
@@ -422,6 +456,16 @@ function renderPanelHtml() {
 }
 
 const server = http.createServer(async (req, res) => {
+  // Permitir conexión CORS desde la App Web (Vercel o localhost:3000)
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204)
+    res.end()
+    return
+  }
+
   try {
     if (req.method === 'GET' && req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })

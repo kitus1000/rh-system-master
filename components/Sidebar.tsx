@@ -107,6 +107,13 @@ const navigationGroups = [
         roles: [...ALL_LEADERS_AND_RH, 'Sindicato'],
       },
       {
+        name: '🤖 Bot WhatsApp Médico',
+        href: '/whatsapp-bot',
+        keywords: 'whatsapp bot qr webhook gemini pases medicos celular',
+        icon: MessageCircle,
+        roles: [...ALL_RH_AND_ADMIN_ROLES, 'Médico', 'Jefe Médico'],
+      },
+      {
         name: '👤 Mi Perfil',
         href: '/mi-perfil',
         keywords: 'perfil cuenta contraseña usuario',
