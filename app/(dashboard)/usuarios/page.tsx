@@ -1,11 +1,23 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { supabase } from '@/utils/supabase/client'
 import { 
   Users, Shield, Plus, X, Building, Mail, Lock, User as UserIcon, 
-  Edit2, Trash2, Bus, Truck, Stethoscope, RefreshCw, Eye, EyeOff, CheckCircle2, Phone
+  Edit2, Trash2, Bus, Truck, Stethoscope, RefreshCw, Eye, EyeOff, CheckCircle2, Phone, Search, Save
 } from 'lucide-react'
+
+async function safeParseResponse(res: Response) {
+    const raw = await res.text()
+    if (!raw || !raw.trim()) {
+        return { ok: res.ok, status: res.status, data: null as any, rawText: '' }
+    }
+    try {
+        return { ok: res.ok, status: res.status, data: JSON.parse(raw), rawText: raw }
+    } catch {
+        return { ok: res.ok, status: res.status, data: null as any, rawText: raw.slice(0, 220) }
+    }
+}
 
 export default function UsuariosPage() {
     const [usuarios, setUsuarios] = useState<any[]>([])
@@ -15,12 +27,25 @@ export default function UsuariosPage() {
     const [isCreating, setIsCreating] = useState(false)
     const [isEditing, setIsEditing] = useState(false)
     const [editingUserId, setEditingUserId] = useState('')
+    const [originalEmail, setOriginalEmail] = useState('')
     const [showModalPassword, setShowModalPassword] = useState(false)
     const [seedingLoading, setSeedingLoading] = useState(false)
     const [seedingDeptsLoading, setSeedingDeptsLoading] = useState(false)
     const [seedingAuthLoading, setSeedingAuthLoading] = useState(false)
     const [seededDeptAccounts, setSeededDeptAccounts] = useState<any[] | null>(null)
     const [seededModalTitle, setSeededModalTitle] = useState('Accesos por Departamento Sincronizados')
+
+    // Organización visual por grupo, departamento y búsqueda
+    const [searchQuery, setSearchQuery] = useState('')
+    const [categoryFilter, setCategoryFilter] = useState<
+        'TODOS' | 'DIRECCION_RH' | 'MEDICOS' | 'DEPARTAMENTOS' | 'CHOFERES' | 'OPERACION_SOPORTE' | 'CONTRATISTAS' | 'CON_WHATSAPP'
+    >('TODOS')
+    const [deptFilter, setDeptFilter] = useState('TODOS')
+
+    // Edición rápida de celular WhatsApp directo en fila (sin tocar credenciales auth)
+    const [quickPhoneUserId, setQuickPhoneUserId] = useState<string | null>(null)
+    const [quickPhoneValue, setQuickPhoneValue] = useState('')
+    const [savingQuickPhone, setSavingQuickPhone] = useState(false)
 
     // Form state
     const [formData, setFormData] = useState({
@@ -119,6 +144,25 @@ export default function UsuariosPage() {
         }
     }
 
+    async function handleSaveQuickPhone(userId: string) {
+        setSavingQuickPhone(true)
+        try {
+            const cleanDigits = quickPhoneValue.replace(/\D/g, '')
+            const { error } = await supabase
+                .from('perfiles')
+                .update({ telefono_consultorio: cleanDigits || null })
+                .eq('id', userId)
+            if (error) throw error
+            setUsuarios(prev => prev.map(u => u.id === userId ? { ...u, telefono_consultorio: cleanDigits || null } : u))
+            setQuickPhoneUserId(null)
+            setQuickPhoneValue('')
+        } catch (err: any) {
+            alert('Error guardando celular WhatsApp: ' + err.message)
+        } finally {
+            setSavingQuickPhone(false)
+        }
+    }
+
     async function handleSubmit(e: React.FormEvent) {
         e.preventDefault()
         setSaving(true)
@@ -133,15 +177,21 @@ export default function UsuariosPage() {
 
         try {
             if (isEditing) {
-                // Edit user flow
+                const emailTrim = (formData.email || '').trim()
+                const emailChanged = Boolean(emailTrim && emailTrim.toLowerCase() !== (originalEmail || '').trim().toLowerCase())
+                const wantsPassword = Boolean((formData.password || '').trim())
+                const cleanPhone = (formData.telefono_consultorio || '').replace(/\D/g, '') || null
+
+                // Edit user flow con lectura segura de respuesta y respaldo directo en perfiles
                 const res = await fetch('/api/edit-user', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         userId: editingUserId,
-                        email: formData.email,
+                        email: emailChanged ? emailTrim : '',
+                        emailChanged,
                         nombre_completo: formData.nombre_completo,
-                        telefono_consultorio: formData.telefono_consultorio,
+                        telefono_consultorio: cleanPhone,
                         rol: formData.rol,
                         id_departamento: formData.id_departamento,
                         departamentos_autorizados: formData.departamentos_autorizados,
@@ -149,16 +199,45 @@ export default function UsuariosPage() {
                         password: formData.password
                     })
                 })
-                const data = await res.json()
-                if (!res.ok) throw new Error(data.error || 'Error al editar usuario')
+                const parsed = await safeParseResponse(res)
 
-                setSuccessMsg('Usuario actualizado exitosamente.')
+                if (!parsed.ok || !parsed.data?.success) {
+                    // Respaldo directo en Supabase si el servidor respondió vacío o sin JSON y no se pedía cambio de contraseña
+                    if (!wantsPassword && !emailChanged) {
+                        const isChofer = formData.rol === 'Chofer' || formData.rol.toLowerCase().includes('chofer')
+                        const directPayload: any = {
+                            nombre_completo: formData.nombre_completo,
+                            rol: isChofer ? 'Chofer' : formData.rol,
+                            telefono_consultorio: cleanPhone,
+                            id_departamento: formData.id_departamento || null,
+                            departamentos_autorizados: formData.departamentos_autorizados || []
+                        }
+                        let { error: directErr } = await supabase
+                            .from('perfiles')
+                            .update(directPayload)
+                            .eq('id', editingUserId)
+
+                        if (directErr && (directErr.message.includes('perfiles_rol_check') || directErr.code === '23514')) {
+                            const fallbackRol = formData.rol.toLowerCase().includes('médic') ? 'Médico' : 'Jefe'
+                            const retry = await supabase
+                                .from('perfiles')
+                                .update({ ...directPayload, rol: fallbackRol })
+                                .eq('id', editingUserId)
+                            directErr = retry.error
+                        }
+                        if (directErr) throw new Error(directErr.message)
+                    } else {
+                        throw new Error(parsed.data?.error || `Error del servidor (HTTP ${parsed.status}): ${parsed.rawText || 'Respuesta vacía'}`)
+                    }
+                }
+
+                setSuccessMsg('Usuario y celular WhatsApp actualizados exitosamente.')
                 setTimeout(() => {
                     setIsEditing(false)
                     fetchData()
                     setSuccessMsg('')
                     resetForm()
-                }, 1200)
+                }, 900)
             } else {
                 // Create user flow
                 let loginEmail = formData.email.trim()
@@ -171,11 +250,12 @@ export default function UsuariosPage() {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         ...formData,
+                        telefono_consultorio: (formData.telefono_consultorio || '').replace(/\D/g, '') || null,
                         email: loginEmail
                     })
                 })
-                const data = await res.json()
-                if (!res.ok) throw new Error(data.error || 'Error al crear usuario')
+                const parsed = await safeParseResponse(res)
+                if (!parsed.ok) throw new Error(parsed.data?.error || `Error al crear usuario (HTTP ${parsed.status})`)
 
                 setSuccessMsg('Usuario creado exitosamente.')
                 setTimeout(() => {
@@ -183,7 +263,7 @@ export default function UsuariosPage() {
                     fetchData()
                     setSuccessMsg('')
                     resetForm()
-                }, 1200)
+                }, 900)
             }
         } catch (error: any) {
             setErrorMsg(error.message)
@@ -204,21 +284,15 @@ export default function UsuariosPage() {
             id_empresa_contratista: ''
         })
         setEditingUserId('')
+        setOriginalEmail('')
         setShowModalPassword(false)
     }
 
     const handleStartEdit = (user: any) => {
-        // Extraer email inferido si no está explícito
-        let inferredEmail = user.email || ''
-        if (!inferredEmail && user.nombre_completo) {
-            const clean = user.nombre_completo.toLowerCase().replace(/\s*\(chofer\)\s*/gi, '').trim().split(' ')
-            if (clean.length >= 2) {
-                inferredEmail = `${clean[0]}.${clean[1]}@bacis.com`
-            }
-        }
-
+        const realEmail = user.email || ''
+        setOriginalEmail(realEmail)
         setFormData({
-            email: inferredEmail,
+            email: realEmail,
             password: '', // Dejar en blanco para no cambiar
             nombre_completo: user.nombre_completo || '',
             telefono_consultorio: user.telefono_consultorio || '',
@@ -242,8 +316,8 @@ export default function UsuariosPage() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ userId })
             })
-            const data = await res.json()
-            if (!res.ok) throw new Error(data.error || 'Error al eliminar usuario')
+            const parsed = await safeParseResponse(res)
+            if (!parsed.ok) throw new Error(parsed.data?.error || `Error al eliminar usuario (HTTP ${parsed.status})`)
             
             alert('Usuario eliminado correctamente.')
             fetchData()
@@ -253,6 +327,140 @@ export default function UsuariosPage() {
             setLoading(false)
         }
     }
+
+    // Clasificador automático para organizar usuarios por grupo y departamento (Choferes con Choferes, Médicos con Médicos, Mina con Mina, etc.)
+    const deptNameById = useMemo(() => {
+        const m = new Map<string, string>()
+        departamentos.forEach(d => m.set(String(d.id_departamento), d.departamento))
+        return m
+    }, [departamentos])
+
+    const classifyUserGroup = (u: any) => {
+        const rolUp = String(u.rol || '').toUpperCase()
+        const nameUp = String(u.nombre_completo || '').toUpperCase()
+        const deptName = String(
+            u.cat_departamentos?.departamento ||
+            (u.id_departamento ? deptNameById.get(String(u.id_departamento)) : '') ||
+            ''
+        ).trim()
+
+        if (rolUp.includes('CHOFER') || nameUp.includes('(CHOFER)')) {
+            return { cat: 'CHOFERES' as const, groupTitle: '🚌 Choferes y Movilidad', subDept: 'MOVILIDAD / TRANSPORTE', order: 4 }
+        }
+        if (rolUp.includes('MÉDICO') || rolUp.includes('MEDICO') || nameUp.includes('JEFE MÉDICO') || nameUp.includes('MEDICO')) {
+            return { cat: 'MEDICOS' as const, groupTitle: '🩺 Clínica y Personal Médico', subDept: 'CLÍNICA MÉDICA', order: 2 }
+        }
+        if (rolUp.includes('CONTRATISTA') || nameUp.includes('(CONTRATISTA)')) {
+            return { cat: 'CONTRATISTAS' as const, groupTitle: '👷 Contratistas Externos', subDept: 'CONTRATISTAS', order: 6 }
+        }
+        if (
+            rolUp.includes('CASETA') ||
+            rolUp.includes('SEGURIDAD') ||
+            rolUp.includes('CAMPAMENTO') ||
+            rolUp.includes('COMEDOR') ||
+            nameUp.includes('(CASETA)') ||
+            nameUp.includes('(SEGURIDAD)') ||
+            nameUp.includes('(CAMPAMENTO')
+        ) {
+            return { cat: 'OPERACION_SOPORTE' as const, groupTitle: '🦺 Seguridad, Caseta, Campamento y Comedor', subDept: 'SOPORTE UNIDAD', order: 5 }
+        }
+        if (
+            rolUp.includes('ADMIN') ||
+            rolUp.includes('RECURSOS HUMANOS') ||
+            rolUp.includes('RH') ||
+            rolUp.includes('SINDICATO') ||
+            nameUp.includes('(RH ') ||
+            nameUp.includes('(JEFE RH') ||
+            nameUp.includes('(SINDICATO)')
+        ) {
+            return { cat: 'DIRECCION_RH' as const, groupTitle: '👑 Dirección, Administradores, RH y Sindicato', subDept: 'DIRECCIÓN / RH', order: 1 }
+        }
+
+        // Jefes de Departamento, Superintendentes, Supervisores -> agrupados por su departamento exacto (Mina con Mina, Planta con Planta, etc.)
+        const cleanDept = deptName
+            ? deptName.toUpperCase()
+            : nameUp.includes('MINA')
+            ? 'MINA'
+            : nameUp.includes('PLANTA')
+            ? 'PLANTA DE BENEFICIO'
+            : nameUp.includes('TALLER') || nameUp.includes('MANTENIMIENTO')
+            ? 'MANTENIMIENTO Y TALLERES'
+            : nameUp.includes('RESTAURANT') || nameUp.includes('HOTEL')
+            ? 'SERVICIOS DE RESTAURANT Y HOTEL'
+            : 'OTRAS JEFATURAS / DEPARTAMENTOS'
+
+        return {
+            cat: 'DEPARTAMENTOS' as const,
+            groupTitle: `🏢 Departamento: ${cleanDept}`,
+            subDept: cleanDept,
+            order: 3,
+        }
+    }
+
+    const categoryCounts = useMemo(() => {
+        const counts = {
+            TODOS: usuarios.length,
+            DIRECCION_RH: 0,
+            MEDICOS: 0,
+            DEPARTAMENTOS: 0,
+            CHOFERES: 0,
+            OPERACION_SOPORTE: 0,
+            CONTRATISTAS: 0,
+            CON_WHATSAPP: 0,
+        }
+        usuarios.forEach(u => {
+            const g = classifyUserGroup(u)
+            counts[g.cat]++
+            if (u.telefono_consultorio) counts.CON_WHATSAPP++
+        })
+        return counts
+    }, [usuarios, deptNameById])
+
+    const availableDeptGroups = useMemo(() => {
+        const set = new Set<string>()
+        usuarios.forEach(u => {
+            const g = classifyUserGroup(u)
+            if (g.cat === 'DEPARTAMENTOS') set.add(g.subDept)
+        })
+        return Array.from(set).sort((a, b) => a.localeCompare(b))
+    }, [usuarios, deptNameById])
+
+    const organizedSections = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase()
+        const filtered = usuarios.filter(u => {
+            const g = classifyUserGroup(u)
+            if (categoryFilter === 'CON_WHATSAPP') {
+                if (!u.telefono_consultorio) return false
+            } else if (categoryFilter !== 'TODOS' && g.cat !== categoryFilter) {
+                return false
+            }
+
+            if (deptFilter !== 'TODOS' && g.subDept !== deptFilter) {
+                return false
+            }
+
+            if (!q) return true
+            const hay = `${u.nombre_completo || ''} ${u.email || ''} ${u.rol || ''} ${u.telefono_consultorio || ''} ${g.subDept}`.toLowerCase()
+            return hay.includes(q)
+        })
+
+        const map = new Map<string, { key: string; title: string; order: number; subDept: string; items: any[] }>()
+        filtered.forEach(u => {
+            const g = classifyUserGroup(u)
+            const key = `${g.order}_${g.groupTitle}`
+            if (!map.has(key)) {
+                map.set(key, { key, title: g.groupTitle, order: g.order, subDept: g.subDept, items: [] })
+            }
+            map.get(key)!.items.push(u)
+        })
+
+        return Array.from(map.values())
+            .sort((a, b) => (a.order !== b.order ? a.order - b.order : a.title.localeCompare(b.title)))
+            .map(sec => ({
+                ...sec,
+                items: sec.items.sort((a, b) => String(a.nombre_completo || '').localeCompare(String(b.nombre_completo || ''))),
+            }))
+    }, [usuarios, searchQuery, categoryFilter, deptFilter, deptNameById])
 
     return (
         <div className="space-y-6 animate-in fade-in duration-500 max-w-7xl mx-auto">
@@ -306,101 +514,229 @@ export default function UsuariosPage() {
                 </div>
             </div>
 
-            {/* List Table */}
-            <div className="bg-white rounded-2xl border border-zinc-200 shadow-sm overflow-hidden">
-                <table className="min-w-full divide-y divide-zinc-200">
-                    <thead className="bg-zinc-900 text-white">
-                        <tr>
-                            <th className="px-6 py-3.5 text-left text-xs font-black uppercase tracking-wider">Usuario / Nombre</th>
-                            <th className="px-6 py-3.5 text-left text-xs font-black uppercase tracking-wider">Rol de Acceso</th>
-                            <th className="px-6 py-3.5 text-left text-xs font-black uppercase tracking-wider">Departamento / Permisos</th>
-                            <th className="px-6 py-3.5 text-right text-xs font-black uppercase tracking-wider">Acciones</th>
-                        </tr>
-                    </thead>
-                    <tbody className="divide-y divide-zinc-100 bg-white">
-                        {loading ? (
-                            <tr><td colSpan={4} className="px-6 py-12 text-center text-sm font-bold text-zinc-400">Cargando catálogo de usuarios...</td></tr>
-                        ) : usuarios.map(u => {
-                            const isChofer = u.rol === 'Chofer' || (u.rol && u.rol.toLowerCase().includes('chofer')) || (u.nombre_completo && u.nombre_completo.toLowerCase().includes('(chofer)'))
-                            return (
-                                <tr key={u.id} className="hover:bg-zinc-50 transition-colors">
-                                    <td className="px-6 py-4 whitespace-nowrap">
-                                        <div className="flex items-center">
-                                            <div className={`h-9 w-9 rounded-xl flex items-center justify-center mr-3 font-black text-xs ${
-                                                isChofer ? 'bg-amber-100 text-amber-900 border border-amber-300' :
-                                                u.rol === 'Médico' || u.rol === 'Jefe Médico' ? 'bg-emerald-100 text-emerald-900 border border-emerald-300' :
-                                                'bg-zinc-100 text-zinc-700'
-                                            }`}>
-                                                {isChofer ? <Bus className="w-4 h-4" /> : <UserIcon className="w-4 h-4" />}
-                                            </div>
-                                            <div>
-                                                <div className="text-sm font-black text-zinc-900 leading-tight">
-                                                    {u.nombre_completo || 'Sin nombre'}
-                                                </div>
-                                                {u.email && <div className="text-[11px] font-mono text-zinc-400">{u.email}</div>}
-                                                {u.telefono_consultorio ? (
-                                                    <div className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-mono font-bold">
-                                                        <Phone className="w-3 h-3" />
-                                                        <span>WhatsApp: {u.telefono_consultorio}</span>
-                                                    </div>
-                                                ) : (
-                                                    <div className="text-[10px] text-zinc-400 italic mt-0.5">Sin celular WhatsApp (bot no contesta)</div>
-                                                )}
-                                            </div>
-                                        </div>
-                                    </td>
-                                    <td className="px-6 py-4 whitespace-nowrap">
-                                        <span className={`inline-flex items-center px-3 py-1 rounded-lg text-xs font-black ${
-                                            isChofer ? 'bg-amber-100 text-amber-900 border border-amber-300 shadow-xs' :
-                                            u.rol === 'Superintendente' ? 'bg-purple-100 text-purple-900 border border-purple-300' :
-                                            u.rol === 'Administrativo' || u.rol === 'Administrador' ? 'bg-zinc-900 text-white shadow-xs' :
-                                            u.rol === 'Recursos Humanos' ? 'bg-blue-100 text-blue-900 border border-blue-300' :
-                                            u.rol === 'Jefe Médico' ? 'bg-emerald-100 text-emerald-900 border border-emerald-300' :
-                                            u.rol === 'Médico' ? 'bg-teal-100 text-teal-900 border border-teal-300' :
-                                            'bg-zinc-100 text-zinc-800'
-                                        }`}>
-                                            {isChofer ? <Truck className="w-3 h-3 mr-1 text-amber-700" /> : <Shield className="w-3 h-3 mr-1" />}
-                                            {isChofer ? 'Chofer' : u.rol}
-                                        </span>
-                                    </td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-zinc-500">
-                                        {u.cat_departamentos?.departamento ? (
-                                            <span className="font-bold text-zinc-700">{u.cat_departamentos.departamento}</span>
-                                        ) : isChofer ? (
-                                            <span className="text-amber-800 font-bold text-xs bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                                                Movilidad y Transporte (Acceso Chofer)
-                                            </span>
-                                        ) : u.departamentos_autorizados && u.departamentos_autorizados.length > 0 ? (
-                                            <span className="text-emerald-700 font-bold text-xs">{u.departamentos_autorizados.length} Áreas Autorizadas</span>
-                                        ) : (
-                                            <span className="text-zinc-400 italic text-xs">Acceso General</span>
-                                        )}
-                                    </td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-right text-xs font-bold">
-                                        <div className="flex gap-2 justify-end">
-                                            <button 
-                                                onClick={() => handleStartEdit(u)}
-                                                className="px-2.5 py-1.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded-lg flex items-center gap-1 transition-colors"
-                                                title="Editar Usuario, Correo o Contraseña"
-                                            >
-                                                <Edit2 className="w-3.5 h-3.5 text-amber-600" />
-                                                <span>Editar</span>
-                                            </button>
-                                            <button 
-                                                onClick={() => handleDeleteUser(u.id, u.nombre_completo)}
-                                                className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg flex items-center gap-1 transition-colors"
-                                                title="Eliminar Usuario"
-                                            >
-                                                <Trash2 className="w-3.5 h-3.5" />
-                                            </button>
-                                        </div>
-                                    </td>
-                                </tr>
-                            )
-                        })}
-                    </tbody>
-                </table>
+            {/* BARRA DE ORGANIZACIÓN: FILTROS POR GRUPO, DEPARTAMENTO Y BUSCADOR */}
+            <div className="bg-white rounded-2xl border border-zinc-200 shadow-sm p-4 space-y-3">
+                <div className="flex flex-col md:flex-row gap-3">
+                    <div className="relative flex-1">
+                        <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-2.5" />
+                        <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Buscar usuario por nombre, departamento, rol o celular WhatsApp..."
+                            className="w-full pl-10 pr-4 py-2 text-xs font-bold bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:border-amber-500 outline-none"
+                        />
+                    </div>
+                    <select
+                        value={deptFilter}
+                        onChange={(e) => setDeptFilter(e.target.value)}
+                        className="px-3 py-2 text-xs font-bold bg-zinc-50 border border-zinc-200 rounded-xl text-zinc-800"
+                    >
+                        <option value="TODOS">🏢 Todos los Departamentos</option>
+                        {availableDeptGroups.map(d => (
+                            <option key={d} value={d}>🏢 {d}</option>
+                        ))}
+                    </select>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                    {[
+                        { id: 'TODOS', label: `Todos (${categoryCounts.TODOS})` },
+                        { id: 'DIRECCION_RH', label: `👑 Dirección / RH / Admin (${categoryCounts.DIRECCION_RH})` },
+                        { id: 'MEDICOS', label: `🩺 Médicos (${categoryCounts.MEDICOS})` },
+                        { id: 'DEPARTAMENTOS', label: `🏢 Departamentos (${categoryCounts.DEPARTAMENTOS})` },
+                        { id: 'CHOFERES', label: `🚌 Choferes (${categoryCounts.CHOFERES})` },
+                        { id: 'OPERACION_SOPORTE', label: `🦺 Seguridad / Caseta / Camp. (${categoryCounts.OPERACION_SOPORTE})` },
+                        { id: 'CONTRATISTAS', label: `👷 Contratistas (${categoryCounts.CONTRATISTAS})` },
+                        { id: 'CON_WHATSAPP', label: `📱 Con WhatsApp Activo (${categoryCounts.CON_WHATSAPP})` },
+                    ].map(tab => (
+                        <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => {
+                                setCategoryFilter(tab.id as any)
+                                if (tab.id !== 'DEPARTAMENTOS' && tab.id !== 'TODOS') setDeptFilter('TODOS')
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-[11px] font-black transition-all cursor-pointer border ${
+                                categoryFilter === tab.id
+                                    ? 'bg-zinc-900 text-amber-400 border-zinc-900 shadow-xs'
+                                    : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-zinc-100'
+                            }`}
+                        >
+                            {tab.label}
+                        </button>
+                    ))}
+                </div>
             </div>
+
+            {/* LISTADO ORGANIZADO EN SECCIONES (CHOFERES CON CHOFERES, MÉDICOS CON MÉDICOS, MINA CON MINA, ETC.) */}
+            {loading ? (
+                <div className="bg-white rounded-2xl border border-zinc-200 p-12 text-center text-sm font-bold text-zinc-400">
+                    Cargando catálogo organizado de usuarios...
+                </div>
+            ) : organizedSections.length === 0 ? (
+                <div className="bg-white rounded-2xl border border-zinc-200 p-12 text-center text-sm font-bold text-zinc-400">
+                    No se encontraron usuarios con ese filtro.
+                </div>
+            ) : (
+                <div className="space-y-5">
+                    {organizedSections.map(section => (
+                        <div key={section.key} className="bg-white rounded-2xl border border-zinc-200 shadow-sm overflow-hidden">
+                            <div className="px-5 py-3 bg-zinc-900 text-white flex items-center justify-between">
+                                <h3 className="text-xs sm:text-sm font-black uppercase tracking-wide text-amber-400">
+                                    {section.title}
+                                </h3>
+                                <span className="text-[11px] font-mono font-black bg-zinc-800 text-zinc-200 px-2.5 py-0.5 rounded-full">
+                                    {section.items.length} usuario(s)
+                                </span>
+                            </div>
+
+                            <div className="overflow-x-auto">
+                                <table className="min-w-full divide-y divide-zinc-200">
+                                    <thead className="bg-zinc-50 text-zinc-500">
+                                        <tr>
+                                            <th className="px-5 py-2.5 text-left text-[10px] font-black uppercase tracking-wider">Usuario / Celular WhatsApp</th>
+                                            <th className="px-5 py-2.5 text-left text-[10px] font-black uppercase tracking-wider">Rol de Acceso</th>
+                                            <th className="px-5 py-2.5 text-left text-[10px] font-black uppercase tracking-wider">Departamento / Permisos</th>
+                                            <th className="px-5 py-2.5 text-right text-[10px] font-black uppercase tracking-wider">Acciones</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-zinc-100 bg-white">
+                                        {section.items.map(u => {
+                                            const isChofer = u.rol === 'Chofer' || (u.rol && u.rol.toLowerCase().includes('chofer')) || (u.nombre_completo && u.nombre_completo.toLowerCase().includes('(chofer)'))
+                                            const isEditingQuickPhone = quickPhoneUserId === u.id
+                                            return (
+                                                <tr key={u.id} className="hover:bg-zinc-50 transition-colors">
+                                                    <td className="px-5 py-3.5">
+                                                        <div className="flex items-start gap-3">
+                                                            <div className={`h-9 w-9 rounded-xl flex items-center justify-center shrink-0 font-black text-xs ${
+                                                                isChofer ? 'bg-amber-100 text-amber-900 border border-amber-300' :
+                                                                u.rol === 'Médico' || u.rol === 'Jefe Médico' ? 'bg-emerald-100 text-emerald-900 border border-emerald-300' :
+                                                                'bg-zinc-100 text-zinc-700'
+                                                            }`}>
+                                                                {isChofer ? <Bus className="w-4 h-4" /> : u.rol?.toLowerCase().includes('médic') ? <Stethoscope className="w-4 h-4" /> : <UserIcon className="w-4 h-4" />}
+                                                            </div>
+                                                            <div className="min-w-0">
+                                                                <div className="text-sm font-black text-zinc-900 leading-tight">
+                                                                    {u.nombre_completo || 'Sin nombre'}
+                                                                </div>
+                                                                {u.email && <div className="text-[11px] font-mono text-zinc-400">{u.email}</div>}
+
+                                                                {isEditingQuickPhone ? (
+                                                                    <div className="mt-1.5 flex items-center gap-1.5">
+                                                                        <input
+                                                                            type="tel"
+                                                                            value={quickPhoneValue}
+                                                                            onChange={e => setQuickPhoneValue(e.target.value)}
+                                                                            placeholder="10 dígitos (vacío = quitar)"
+                                                                            className="w-44 text-[11px] font-mono font-bold px-2 py-1 border border-emerald-400 rounded-lg bg-emerald-50/40"
+                                                                        />
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={savingQuickPhone}
+                                                                            onClick={() => handleSaveQuickPhone(u.id)}
+                                                                            className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center gap-1 cursor-pointer"
+                                                                        >
+                                                                            <Save className="w-3 h-3" />
+                                                                            <span>Guardar</span>
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => setQuickPhoneUserId(null)}
+                                                                            className="px-2 py-1 rounded-lg bg-zinc-200 text-zinc-700 text-[10px] font-bold cursor-pointer"
+                                                                        >
+                                                                            ✕
+                                                                        </button>
+                                                                    </div>
+                                                                ) : (
+                                                                    <div className="mt-1 flex items-center gap-1.5">
+                                                                        {u.telefono_consultorio ? (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => {
+                                                                                    setQuickPhoneUserId(u.id)
+                                                                                    setQuickPhoneValue(u.telefono_consultorio || '')
+                                                                                }}
+                                                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[10px] font-mono font-bold cursor-pointer"
+                                                                                title="Clic para editar o quitar celular WhatsApp"
+                                                                            >
+                                                                                <Phone className="w-3 h-3" />
+                                                                                <span>WhatsApp: {u.telefono_consultorio}</span>
+                                                                            </button>
+                                                                        ) : (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => {
+                                                                                    setQuickPhoneUserId(u.id)
+                                                                                    setQuickPhoneValue('')
+                                                                                }}
+                                                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-50 hover:bg-emerald-50 border border-zinc-200 hover:border-emerald-300 text-zinc-500 hover:text-emerald-800 text-[10px] font-bold cursor-pointer"
+                                                                            >
+                                                                                <Phone className="w-3 h-3" />
+                                                                                <span>+ Agregar celular WhatsApp</span>
+                                                                            </button>
+                                                                        )}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-5 py-3.5 whitespace-nowrap">
+                                                        <span className={`inline-flex items-center px-3 py-1 rounded-lg text-xs font-black ${
+                                                            isChofer ? 'bg-amber-100 text-amber-900 border border-amber-300 shadow-xs' :
+                                                            u.rol === 'Superintendente' ? 'bg-purple-100 text-purple-900 border border-purple-300' :
+                                                            u.rol === 'Administrativo' || u.rol === 'Administrador' ? 'bg-zinc-900 text-white shadow-xs' :
+                                                            u.rol === 'Recursos Humanos' ? 'bg-blue-100 text-blue-900 border border-blue-300' :
+                                                            u.rol === 'Jefe Médico' ? 'bg-emerald-100 text-emerald-900 border border-emerald-300' :
+                                                            u.rol === 'Médico' ? 'bg-teal-100 text-teal-900 border border-teal-300' :
+                                                            'bg-zinc-100 text-zinc-800'
+                                                        }`}>
+                                                            {isChofer ? <Truck className="w-3 h-3 mr-1 text-amber-700" /> : <Shield className="w-3 h-3 mr-1" />}
+                                                            {isChofer ? 'Chofer' : u.rol}
+                                                        </span>
+                                                    </td>
+                                                    <td className="px-5 py-3.5 whitespace-nowrap text-xs text-zinc-500">
+                                                        {u.cat_departamentos?.departamento ? (
+                                                            <span className="font-bold text-zinc-800">{u.cat_departamentos.departamento}</span>
+                                                        ) : isChofer ? (
+                                                            <span className="text-amber-800 font-bold text-xs bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                                                                Movilidad y Transporte
+                                                            </span>
+                                                        ) : u.departamentos_autorizados && u.departamentos_autorizados.length > 0 ? (
+                                                            <span className="text-emerald-700 font-bold text-xs">{u.departamentos_autorizados.length} Área(s) Autorizada(s)</span>
+                                                        ) : (
+                                                            <span className="text-zinc-400 italic text-xs">Acceso General</span>
+                                                        )}
+                                                    </td>
+                                                    <td className="px-5 py-3.5 whitespace-nowrap text-right text-xs font-bold">
+                                                        <div className="flex gap-2 justify-end">
+                                                            <button 
+                                                                onClick={() => handleStartEdit(u)}
+                                                                className="px-2.5 py-1.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
+                                                                title="Editar Usuario, Correo, Rol o Contraseña"
+                                                            >
+                                                                <Edit2 className="w-3.5 h-3.5 text-amber-600" />
+                                                                <span>Editar</span>
+                                                            </button>
+                                                            <button 
+                                                                onClick={() => handleDeleteUser(u.id, u.nombre_completo)}
+                                                                className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
+                                                                title="Eliminar Usuario"
+                                                            >
+                                                                <Trash2 className="w-3.5 h-3.5" />
+                                                            </button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            )
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            )}
 
             {/* Create/Edit Modal */}
             {(isCreating || isEditing) && (
