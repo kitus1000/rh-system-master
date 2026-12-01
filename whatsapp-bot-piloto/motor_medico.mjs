@@ -391,7 +391,7 @@ async function handlePasesVigentes(supabase, userProfile) {
     const empName = p.empleados ? getEmpFullName(p.empleados) : p.pacientes?.nombre_completo || 'Trabajador'
     const depto = p.empleados?.departamento || p.departamento_pasajero || 'Sin depto'
     const tipo = classifyPase(p)
-    const destino = p.clinica_destino?.nombre || p.hospital_destino || p.motivo || 'Atención médica'
+    const destino = p.clinica_destino?.nombre || p.unidad_se_refiere || p.hospital_destino || 'Atención médica externa'
     const salida = formatFechaDMY(p.fecha_salida || p.fecha_salida_unidad || p.creado_el)
     const retorno = formatFechaDMY(p.fecha_retorno)
     lines.push(
@@ -685,9 +685,6 @@ async function buildSingleEmployeeReport(supabase, userProfile, emp) {
     if (activePass.acompanante && String(activePass.acompanante).toUpperCase() !== 'NO' && String(activePass.acompanante).toUpperCase() !== 'NO REQUIERE') {
       lines.push(`• Acompañante registrado: ${activePass.acompanante}`)
     }
-    if (userProfile.rol === 'ADMIN_MEDICO' && (activePass.motivo || activePass.padecimiento_actual)) {
-      lines.push(`• Motivo clínico: ${activePass.motivo || activePass.padecimiento_actual}`)
-    }
   } else {
     lines.push(`✅ *ESTATUS MÉDICO HOY (${formatFechaDMY(new Date().toISOString().split('T')[0])}): SIN PASE MÉDICO ACTIVO*`)
     lines.push(`_(No tiene ningún pase médico ni ausencia médica vigente hoy — disponible en su departamento)._`)
@@ -705,14 +702,7 @@ async function buildSingleEmployeeReport(supabase, userProfile, emp) {
 
   if (latestCons) {
     const fechaC = formatFechaDMY(latestCons.fecha || latestCons.creado_el)
-    if (userProfile.rol === 'ADMIN_MEDICO') {
-      lines.push(``)
-      lines.push(`🩺 *Última Consulta Clínica (${fechaC}):*`)
-      lines.push(`• Diagnóstico: ${latestCons.diagnostico || latestCons.motivo_consulta || 'Registrada en expediente'}`)
-      if (latestCons.medico) lines.push(`• Atendió: ${latestCons.medico}`)
-    } else {
-      lines.push(`• 🩺 Última visita a clínica registrada: ${fechaC} _(diagnóstico reservado al médico)_`)
-    }
+    lines.push(`• 🩺 Última atención en clínica: ${fechaC} _(motivo y diagnóstico reservados exclusivamente al expediente clínico)_`)
   }
 
   if (cama) {
