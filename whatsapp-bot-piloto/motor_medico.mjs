@@ -96,11 +96,199 @@ const STOPWORDS = new Set([
   'al', 'a', 'en', 'mi', 'mis', 'su', 'sus', 'tu', 'tus', 'me', 'puedes', 'puede', 'decir', 'dime',
   'buscar', 'busca', 'buscame', 'checa', 'checame', 'revisa', 'ver', 'quiero', 'saber', 'info', 'informacion',
   'trabajador', 'empleado', 'persona', 'compa', 'companero', 'paciente', 'senor', 'sr', 'ing', 'lic', 'dr', 'doc',
-  'tiene', 'tienen', 'saco', 'salio', 'fue', 'vino', 'vino', 'esta', 'hoy', 'ahora', 'actualmente', 'estatus',
+  'tiene', 'tienen', 'saco', 'salio', 'fue', 'vino', 'hoy', 'ahora', 'actualmente', 'estatus',
   'pase', 'pases', 'medico', 'medicos', 'medica', 'clinica', 'doctor', 'hospital', 'consulta', 'consultas',
   'acompanante', 'reposo', 'incapacidad', 'si', 'no', 'o', 'y', 'para', 'sobre', 'como', 'cuanto', 'cuantos',
-  'hay', 'queda', 'quedan', 'tenemos', 'existe', 'stock', 'inventario', 'farmacia', 'medicina', 'medicamento', 'medicamentos'
+  'hay', 'queda', 'quedan', 'tenemos', 'existe', 'stock', 'inventario', 'farmacia', 'medicina', 'medicamento', 'medicamentos',
+  'quincenal', 'quincenales', 'semanal', 'semanales', 'calendario', 'rol', 'roles', 'turno', 'turnos',
+  'trabaja', 'trabajando', 'laborando', 'descanso', 'descansando', 'regresa', 'regresan', 'vuelve', 'toca', 'cuando',
+  'vacante', 'vacantes', 'escalafon', 'convocatoria', 'puesto', 'cama', 'cuarto', 'campamento'
 ])
+
+// Memoria conversacional en RAM por número de celular (expira tras 25 min sin actividad)
+const conversationMemory = new Map()
+const MEMORY_TTL_MS = 25 * 60 * 1000
+
+function getConversationSession(senderPhone) {
+  const key = cleanPhoneDigits(senderPhone).slice(-10) || cleanPhoneDigits(senderPhone)
+  const existing = conversationMemory.get(key)
+  if (!existing || Date.now() - existing.updatedAt > MEMORY_TTL_MS) {
+    const fresh = { key, updatedAt: Date.now(), lastPersonName: '', turns: [] }
+    conversationMemory.set(key, fresh)
+    return fresh
+  }
+  return existing
+}
+
+function recordConversationTurn(session, userText, replyText, lastPersonName) {
+  if (!session) return
+  session.updatedAt = Date.now()
+  if (lastPersonName) session.lastPersonName = lastPersonName
+  session.turns.push({ role: 'user', text: String(userText || '').slice(0, 300) })
+  session.turns.push({ role: 'model', text: String(replyText || '').slice(0, 450) })
+  if (session.turns.length > 8) {
+    session.turns = session.turns.slice(-8)
+  }
+}
+
+export function parseRolPattern(rolTipo) {
+  const raw = String(rolTipo || '').trim()
+  const match = raw.match(/(\d+)\s*[xX×\/-]\s*(\d+)/)
+  if (!match) return null
+  const wt = Number(match[1])
+  const rd = Number(match[2])
+  if (wt <= 0 || rd <= 0) return null
+  return { dias_trabajo: wt, dias_descanso: rd, tipo_rol: `${wt}x${rd}` }
+}
+
+export function isQuincenalEmployee(emp) {
+  const rawNomina = String(emp?.tipo_nomina || '').toUpperCase().trim()
+  if (rawNomina.includes('QUINCENAL')) return true
+  if (rawNomina.includes('SEMANAL')) return false
+  const combined = `${emp?.puesto || ''} ${emp?.departamento || ''} ${emp?.empleado_adscripciones?.[0]?.cat_puestos?.puesto || ''} ${emp?.empleado_adscripciones?.[0]?.cat_departamentos?.departamento || ''}`.toUpperCase()
+  const staffKeywords = [
+    'SUPERINTENDENTE', 'GERENTE', 'DIRECTOR', 'SUBDIRECTOR', 'JEFE',
+    'INGENIERO', 'COORDINADOR', 'SUPERVISOR', 'CONTADOR', 'MEDICO',
+    'MÉDICO', 'ENCARGADO', 'AUXILIAR R.H.', 'ANALISTA', 'SISTEMAS', 'ADMINISTRADOR'
+  ]
+  return staffKeywords.some((k) => combined.includes(k))
+}
+
+function addDaysToYMD(ymd, days) {
+  const d = new Date(ymd + 'T12:00:00')
+  d.setDate(d.getDate() + days)
+  return d.toISOString().split('T')[0]
+}
+
+function diffDaysYMD(laterYMD, earlierYMD) {
+  const a = new Date(laterYMD + 'T12:00:00').getTime()
+  const b = new Date(earlierYMD + 'T12:00:00').getTime()
+  return Math.round((a - b) / 86400000)
+}
+
+export function computeEmployeeScheduleToday(emp) {
+  const todayStr = new Date().toISOString().split('T')[0]
+
+  // 1. Prioridad: Incidencia activa hoy (Vacaciones, Incapacidad, Permiso, Falta)
+  const incidents = Array.isArray(emp?.empleado_incidencias) ? emp.empleado_incidencias : []
+  const activeInc = incidents.find((inc) => {
+    const s = inc.fecha_inicio ? String(inc.fecha_inicio).split('T')[0] : ''
+    const e = inc.fecha_fin ? String(inc.fecha_fin).split('T')[0] : ''
+    return s && e && todayStr >= s && todayStr <= e
+  })
+
+  if (activeInc) {
+    const tipoInc = activeInc.cat_tipos_incidencia?.tipo_incidencia || 'Incidencia'
+    const endStr = String(activeInc.fecha_fin).split('T')[0]
+    const returnStr = addDaysToYMD(endStr, 1)
+    return {
+      status: 'Incidencia',
+      esquemaLabel: tipoInc,
+      hasSchedule: true,
+      nextTransitionDate: returnStr,
+      nextTransitionLabel: `Regresa tras ${tipoInc.toLowerCase()} el ${formatFechaDMY(returnStr)}`,
+    }
+  }
+
+  // 2. Resolver rol o turno más reciente
+  const roles = [...(emp?.empleado_roles || [])].sort(
+    (a, b) => new Date(b.fecha_inicio).getTime() - new Date(a.fecha_inicio).getTime()
+  )
+  const turnos = [...(emp?.empleado_turnos || [])].sort(
+    (a, b) => new Date(b.fecha_inicio).getTime() - new Date(a.fecha_inicio).getTime()
+  )
+
+  let activeRole = roles[0] || null
+  let activeTurno = turnos[0] || null
+  let mode = null
+  if (activeRole && activeTurno) {
+    mode = new Date(activeRole.fecha_inicio) >= new Date(activeTurno.fecha_inicio) ? 'rol' : 'turno'
+  } else if (activeRole) {
+    mode = 'rol'
+  } else if (activeTurno) {
+    mode = 'turno'
+  } else if (emp?.rol_tipo && emp?.fecha_inicio_rol) {
+    const parsed = parseRolPattern(emp.rol_tipo)
+    if (parsed) {
+      activeRole = { fecha_inicio: emp.fecha_inicio_rol, cat_tipos_rol: parsed }
+      mode = 'rol'
+    }
+  }
+
+  if (mode === 'rol' && activeRole?.cat_tipos_rol && activeRole?.fecha_inicio) {
+    const wt = Number(activeRole.cat_tipos_rol.dias_trabajo || 0)
+    const rd = Number(activeRole.cat_tipos_rol.dias_descanso || 0)
+    const tipoRol = activeRole.cat_tipos_rol.tipo_rol || `${wt}x${rd}`
+    const startStr = String(activeRole.fecha_inicio).split('T')[0]
+    const elapsed = diffDaysYMD(todayStr, startStr)
+    const cycle = wt + rd
+
+    if (elapsed < 0) {
+      return {
+        status: 'Sin Rol',
+        esquemaLabel: `${tipoRol} (${wt}x${rd})`,
+        hasSchedule: true,
+        nextTransitionDate: startStr,
+        nextTransitionLabel: `Inicia su rol el ${formatFechaDMY(startStr)}`,
+      }
+    }
+
+    if (cycle > 0 && wt > 0) {
+      const dayInCycle = elapsed % cycle
+      if (dayInCycle < wt) {
+        const leftWork = wt - dayInCycle
+        const restDate = addDaysToYMD(todayStr, leftWork)
+        return {
+          status: 'Laborando',
+          esquemaLabel: `${tipoRol} (${wt}x${rd})`,
+          hasSchedule: true,
+          dayInPhase: dayInCycle + 1,
+          phaseTotal: wt,
+          nextTransitionDate: restDate,
+          nextTransitionLabel: `Sale a descanso el ${formatFechaDMY(restDate)}`,
+        }
+      } else {
+        const dayInRest = dayInCycle - wt
+        const leftRest = rd - dayInRest
+        const workDate = addDaysToYMD(todayStr, leftRest)
+        return {
+          status: 'Descanso',
+          esquemaLabel: `${tipoRol} (${wt}x${rd})`,
+          hasSchedule: true,
+          dayInPhase: dayInRest + 1,
+          phaseTotal: rd,
+          nextTransitionDate: workDate,
+          nextTransitionLabel: `Regresa a trabajar el ${formatFechaDMY(workDate)}`,
+        }
+      }
+    }
+  }
+
+  if (mode === 'turno' && activeTurno) {
+    const tName = activeTurno.turnos?.nombre || 'Turno Fijo'
+    const dow = new Date(todayStr + 'T12:00:00').getDay()
+    const daysToNext = dow === 0 ? 1 : 7 - dow
+    const nextDate = addDaysToYMD(todayStr, daysToNext)
+    return {
+      status: dow === 0 ? 'Descanso' : 'Laborando',
+      esquemaLabel: `Turno: ${tName}`,
+      hasSchedule: true,
+      nextTransitionDate: nextDate,
+      nextTransitionLabel:
+        dow === 0
+          ? `Regresa a trabajar el ${formatFechaDMY(nextDate)}`
+          : `Descansa el domingo ${formatFechaDMY(nextDate)}`,
+    }
+  }
+
+  return {
+    status: 'Sin Rol',
+    esquemaLabel: emp?.rol_tipo ? `${emp.rol_tipo} (falta fecha de inicio en Calendario)` : 'Sin rol asignado en Calendario',
+    hasSchedule: false,
+    nextTransitionDate: null,
+    nextTransitionLabel: 'Sin fecha de inicio de rol capturada en /calendario',
+  }
+}
 
 export function extractSearchTokens(text = '') {
   return normalizeText(text)
@@ -304,28 +492,30 @@ function buildMenuMessage(userProfile) {
 
   const lines = [
     `👋 *¡Hola, ${userProfile.nombre}!*`,
-    `🏥 *Plataforma Integral Médica — Grupo Minero Bacís*`,
+    `🏥 *Plataforma Integral RH y Clínica — Grupo Minero Bacís*`,
     `🔐 Nivel: _${rolLabel}_`,
     ``,
     `Puedes escribirme *como hablas normalmente* o elegir una opción:`,
     `*1* — 🏥 Ver pases médicos vigentes hoy`,
-    `*2* — 🔍 Buscar dónde está un trabajador (ej: _"donde esta jose zacarias arana"_)`,
+    `*2* — 🔍 Ubicar a un trabajador (pase, calendario, regreso y cama)`,
   ]
   if (userProfile.rol === 'ADMIN_MEDICO') {
-    lines.push(`*3* — 💊 Revisar medicamentos con stock bajo`)
-    lines.push(`*4* — 🩺 Resumen de clínica hoy (pases y consultas)`)
+    lines.push(`*3* — 💊 Medicamentos con stock bajo`)
+    lines.push(`*4* — 📆 Personal quincenal (quién trabaja, quién descansa y cuándo regresa)`)
+    lines.push(`*5* — 🔀 Vacantes abiertas de escalafón`)
     lines.push(``)
-    lines.push(`💡 *Ejemplos que puedes preguntar:*`)
-    lines.push(`• _"¿Dónde está José Zacarías Arana?"_`)
+    lines.push(`💡 *Escríbeme natural como plática normal, por ejemplo:*`)
+    lines.push(`• _"¿Dónde está Alberto Damián Quiñones, está trabajando hoy?"_`)
+    lines.push(`• _"¿Y cuándo regresa o cuándo descansa?"_ _(recuerda el contexto)_`)
+    lines.push(`• _"¿Quiénes de los quincenales están descansando hoy?"_`)
     lines.push(`• _"¿Quién tiene pase médico hoy?"_`)
-    lines.push(`• _"¿Cuánto paracetamol queda?"_`)
-    lines.push(`• _"Stock bajo"_`)
   } else {
-    lines.push(`*3* — 📊 Resumen de personal en pase de mi departamento (${userProfile.departamento})`)
+    lines.push(`*3* — 📆 Calendario de quincenales / rol en mi área (${userProfile.departamento})`)
+    lines.push(`*4* — 🔀 Vacantes abiertas de escalafón`)
     lines.push(``)
-    lines.push(`💡 *Ejemplos que puedes preguntar:*`)
-    lines.push(`• _"¿Dónde está José Zacarías Arana?"_`)
-    lines.push(`• _"¿Quién de mi área tiene pase médico hoy?"_`)
+    lines.push(`💡 *Escríbeme natural, por ejemplo:*`)
+    lines.push(`• _"¿Quién de mi área está descansando hoy?"_`)
+    lines.push(`• _"¿Dónde está [nombre de tu área]?"_`)
   }
   return lines.join('\n')
 }
@@ -546,7 +736,7 @@ async function handlePersonLookup(supabase, userProfile, rawQuery) {
 
   const { data: emps } = await supabase
     .from('empleados')
-    .select('id_empleado, numero_empleado, nombre, apellido_paterno, apellido_materno, departamento, puesto, telefono, estado_empleado')
+    .select('*')
 
   const scored = (emps || [])
     .map((emp) => {
@@ -626,22 +816,158 @@ async function handlePersonLookup(supabase, userProfile, rawQuery) {
   return buildSingleEmployeeReport(supabase, userProfile, targetEmp)
 }
 
+async function handleCalendarioQuincenales(supabase, userProfile, filtroModo = 'TODOS') {
+  const { data: emps, error } = await supabase
+    .from('empleados')
+    .select(`
+      *,
+      empleado_roles(fecha_inicio, cat_tipos_rol(tipo_rol, dias_trabajo, dias_descanso)),
+      empleado_turnos(fecha_inicio, turnos(nombre)),
+      empleado_incidencias(fecha_inicio, fecha_fin, cat_tipos_incidencia(tipo_incidencia)),
+      empleado_adscripciones(cat_departamentos(departamento), cat_puestos(puesto))
+    `)
+    .eq('estado_empleado', 'Activo')
+    .order('apellido_paterno')
+
+  if (error) {
+    return `⚠️ No pude leer el calendario en este momento (${error.message}).`
+  }
+
+  let list = (emps || []).filter((e) => {
+    const isQ = isQuincenalEmployee(e)
+    const hasCustomRole = Array.isArray(e.empleado_roles) && e.empleado_roles.length > 0
+    return isQ || hasCustomRole
+  })
+
+  if (userProfile.rol === 'JEFE_DEPARTAMENTO') {
+    list = list.filter((e) =>
+      matchesDepartmentScope(
+        userProfile,
+        e.departamento || e.empleado_adscripciones?.[0]?.cat_departamentos?.departamento || ''
+      )
+    )
+  }
+
+  if (userProfile.rol === 'TRABAJADOR' && userProfile.empleado) {
+    list = list.filter((e) => String(e.id_empleado) === String(userProfile.empleado.id_empleado))
+  }
+
+  const enriched = list.map((e) => ({
+    emp: e,
+    name: getEmpFullName(e),
+    depto: e.departamento || e.empleado_adscripciones?.[0]?.cat_departamentos?.departamento || 'General',
+    puesto: e.puesto || e.empleado_adscripciones?.[0]?.cat_puestos?.puesto || 'Staff',
+    sched: computeEmployeeScheduleToday(e),
+  }))
+
+  const laborando = enriched.filter((x) => x.sched.status === 'Laborando')
+  const descansando = enriched.filter((x) => x.sched.status === 'Descanso')
+  const incidencias = enriched.filter((x) => x.sched.status === 'Incidencia')
+  const sinRol = enriched.filter((x) => x.sched.status === 'Sin Rol')
+
+  const lines = [
+    `📆 *CALENDARIO DE PERSONAL QUINCENAL / CON ROL (${formatFechaDMY(new Date().toISOString().split('T')[0])})*`,
+    `• 🟢 Trabajando hoy: *${laborando.length}* | 🏖️ En descanso hoy: *${descansando.length}* | 📋 Incidencia: *${incidencias.length}* | ⚙️ Sin fecha de rol: *${sinRol.length}*`,
+    ``,
+  ]
+
+  if (filtroModo !== 'TRABAJANDO') {
+    lines.push(`🏖️ *EN DESCANSO HOY Y CUÁNDO REGRESAN (${descansando.length}):*`)
+    if (descansando.length === 0) {
+      lines.push(`• Ninguno con fecha de descanso activa hoy.`)
+    } else {
+      descansando.slice(0, 10).forEach((x) => {
+        lines.push(`• *${x.name}* (${x.depto}) — Rol ${x.sched.esquemaLabel} (Día ${x.sched.dayInPhase || '?'}/${x.sched.phaseTotal || '?'}) → *${x.sched.nextTransitionLabel}*`)
+      })
+    }
+    lines.push(``)
+  }
+
+  if (filtroModo !== 'DESCANSO') {
+    lines.push(`🟢 *TRABAJANDO HOY EN UNIDAD (${laborando.length}):*`)
+    if (laborando.length === 0) {
+      lines.push(`• Ninguno con guardia activa calculada hoy.`)
+    } else {
+      laborando.slice(0, 10).forEach((x) => {
+        lines.push(`• *${x.name}* (${x.depto}) — Rol ${x.sched.esquemaLabel} (Día ${x.sched.dayInPhase || '?'}/${x.sched.phaseTotal || '?'}) → ${x.sched.nextTransitionLabel}`)
+      })
+    }
+    lines.push(``)
+  }
+
+  if (incidencias.length > 0) {
+    lines.push(`📋 *VACACIONES / INCIDENCIAS HOY (${incidencias.length}):*`)
+    incidencias.slice(0, 6).forEach((x) => {
+      lines.push(`• *${x.name}* (${x.depto}) — ${x.sched.esquemaLabel} → ${x.sched.nextTransitionLabel}`)
+    })
+    lines.push(``)
+  }
+
+  if (sinRol.length > 0) {
+    lines.push(`_Nota: Hay ${sinRol.length} persona(s) quincenales sin fecha de inicio de rol capturada aún en /calendario._`)
+  }
+
+  return lines.join('\n')
+}
+
+async function handleEscalafonVacantes(supabase) {
+  const { data: vacs, error } = await supabase
+    .from('movimientos_vacantes')
+    .select('id_vacante, folio_convocatoria, puesto_vacante, departamento_destino, plazas_totales, plazas_ocupadas, fecha_cierre_inscripcion, estatus_vacante')
+    .order('fecha_apertura', { ascending: false })
+    .limit(20)
+
+  if (error) {
+    return `⚠️ No pude consultar las vacantes de escalafón en este momento.`
+  }
+
+  const abiertas = (vacs || []).filter((v) => Math.max(0, Number(v.plazas_totales || 1) - Number(v.plazas_ocupadas || 0)) > 0)
+  if (abiertas.length === 0) {
+    return `📋 No hay vacantes de escalafón abiertas con plazas disponibles en este momento.`
+  }
+
+  const lines = [`🔀 *VACANTES DE ESCALAFÓN ABIERTAS (${abiertas.length}):*`, ``]
+  abiertas.slice(0, 8).forEach((v, idx) => {
+    const libres = Math.max(0, Number(v.plazas_totales || 1) - Number(v.plazas_ocupadas || 0))
+    lines.push(
+      `*${idx + 1}. ${v.puesto_vacante}* (${v.departamento_destino})\n` +
+        `   • Folio: \`${v.folio_convocatoria}\` | Libres: *${libres}* | Cierre: ${formatFechaDMY(v.fecha_cierre_inscripcion)}`
+    )
+  })
+  return lines.join('\n')
+}
+
 async function buildSingleEmployeeReport(supabase, userProfile, emp) {
   const empName = getEmpFullName(emp)
-  const [pasesAll, consRes, camasRes] = await Promise.all([
+  const [pasesAll, consRes, camasRes, empSchedRes] = await Promise.all([
     fetchPasesWithRelations(supabase),
     supabase
       .from('consultas_medicas')
-      .select('*')
+      .select('fecha, creado_el')
       .eq('id_empleado', emp.id_empleado)
       .order('fecha', { ascending: false })
-      .limit(3),
+      .limit(1),
     supabase
       .from('campamento_camas')
       .select('numero, campamento_cuartos(nombre, campamentos(nombre, zona))')
       .eq('id_empleado', emp.id_empleado)
-      .limit(2),
+      .limit(1),
+    supabase
+      .from('empleados')
+      .select(`
+        *,
+        empleado_roles(fecha_inicio, cat_tipos_rol(tipo_rol, dias_trabajo, dias_descanso)),
+        empleado_turnos(fecha_inicio, turnos(nombre)),
+        empleado_incidencias(fecha_inicio, fecha_fin, cat_tipos_incidencia(tipo_incidencia)),
+        empleado_adscripciones(cat_departamentos(departamento), cat_puestos(puesto))
+      `)
+      .eq('id_empleado', emp.id_empleado)
+      .maybeSingle(),
   ])
+
+  const fullEmp = empSchedRes.data || emp
+  const sched = computeEmployeeScheduleToday(fullEmp)
+  const regimenTxt = isQuincenalEmployee(fullEmp) ? 'Personal Quincenal / Staff' : 'Personal Semanal / Operativo'
 
   const empPases = pasesAll.filter((p) => {
     if (String(p.id_empleado) === String(emp.id_empleado)) return true
@@ -663,10 +989,23 @@ async function buildSingleEmployeeReport(supabase, userProfile, emp) {
   const cama = (camasRes.data || [])[0]
 
   const lines = [
-    `🔎 *UBICACIÓN Y ESTATUS MÉDICO*`,
+    `🔎 *FICHA OPERATIVA Y CALENDARIO*`,
     `👷 *${empName}* (Ficha #${emp.numero_empleado || 'S/N'})`,
-    `🏢 Área: *${emp.departamento || 'Sin asignar'}* — ${emp.puesto || 'General'}`,
+    `🏢 Área: *${emp.departamento || 'Sin asignar'}* — ${emp.puesto || 'General'} (${regimenTxt})`,
     `📌 Estado en Padrón: *${emp.estado_empleado || 'Activo'}*`,
+    ``,
+    `📅 *CALENDARIO Y GUARDIA HOY (${formatFechaDMY(new Date().toISOString().split('T')[0])}):*`,
+    `• Estatus de Rol: *${
+      sched.status === 'Laborando'
+        ? `🟢 TRABAJANDO HOY${sched.dayInPhase ? ` (Día ${sched.dayInPhase} de ${sched.phaseTotal})` : ''}`
+        : sched.status === 'Descanso'
+        ? `🏖️ EN DESCANSO HOY${sched.dayInPhase ? ` (Día ${sched.dayInPhase} de ${sched.phaseTotal})` : ''}`
+        : sched.status === 'Incidencia'
+        ? `📋 ${sched.esquemaLabel}`
+        : `⚙️ ${sched.esquemaLabel}`
+    }*`,
+    `• Esquema: ${sched.esquemaLabel}`,
+    `• Próximo cambio / regreso: *${sched.nextTransitionLabel}*`,
     ``,
   ]
 
@@ -674,7 +1013,7 @@ async function buildSingleEmployeeReport(supabase, userProfile, emp) {
     const tipo = classifyPase(activePass)
     const destino = activePass.clinica_destino?.nombre || activePass.unidad_se_refiere || activePass.hospital_destino || 'Atención externa / Hospital'
     const pacienteNombre = activePass.pacientes?.nombre_completo || ''
-    lines.push(`🚨 *ESTATUS ACTUAL HOY: CON ${tipo.toUpperCase()} VIGENTE*`)
+    lines.push(`🚨 *ESTATUS MÉDICO HOY: CON ${tipo.toUpperCase()} VIGENTE*`)
     lines.push(`• Folio: \`${activePass.folio || String(activePass.id_pase).slice(0, 8)}\``)
     if (tipo.includes('Acompañante') && pacienteNombre) {
       lines.push(`• Acompaña a familiar: *${pacienteNombre}* (${activePass.parentesco || activePass.pacientes?.parentesco || 'Familiar'})`)
@@ -686,8 +1025,8 @@ async function buildSingleEmployeeReport(supabase, userProfile, emp) {
       lines.push(`• Acompañante registrado: ${activePass.acompanante}`)
     }
   } else {
-    lines.push(`✅ *ESTATUS MÉDICO HOY (${formatFechaDMY(new Date().toISOString().split('T')[0])}): SIN PASE MÉDICO ACTIVO*`)
-    lines.push(`_(No tiene ningún pase médico ni ausencia médica vigente hoy — disponible en su departamento)._`)
+    lines.push(`✅ *ESTATUS MÉDICO HOY: SIN PASE MÉDICO ACTIVO*`)
+    lines.push(`_(No tiene ningún pase médico ni ausencia médica vigente hoy)._`)
     if (latestPass) {
       const tipoHist = classifyPase(latestPass)
       const pacHist = latestPass.pacientes?.nombre_completo
@@ -711,7 +1050,7 @@ async function buildSingleEmployeeReport(supabase, userProfile, emp) {
     lines.push(`• 🛏️ Campamento asignado: *${campNom}* — Cuarto ${cuartoNom}, Cama #${cama.numero}`)
   }
 
-  return lines.join('\n')
+  return { report: lines.join('\n'), matchedPersonName: empName }
 }
 
 export async function processMedicalMessage(supabase, senderPhone, rawText, configPath) {
@@ -719,7 +1058,6 @@ export async function processMedicalMessage(supabase, senderPhone, rawText, conf
   const userProfile = await resolveSenderProfile(supabase, senderPhone, configPath)
 
   if (!userProfile.authorized) {
-    // Modo silencioso por defecto: si no tiene celular registrado, NO contesta absolutamente nada
     if (cfg.silenciar_no_registrados !== false) {
       return {
         userProfile,
@@ -739,25 +1077,42 @@ export async function processMedicalMessage(supabase, senderPhone, rawText, conf
     }
   }
 
+  const session = getConversationSession(senderPhone)
   const text = String(rawText || '').trim()
   const norm = normalizeText(text)
   const activeGeminiKey = (cfg.gemini_api_key_custom || process.env.GEMINI_API_KEY || '').trim()
   const useAI = Boolean(cfg.usar_ia_gemini !== false && activeGeminiKey)
 
-  const finalizeReply = async (factualReply, skipHumanize = false) => {
+  const finalizeReply = async (factualOrObj, skipHumanize = false) => {
+    const factualReply = typeof factualOrObj === 'string' ? factualOrObj : factualOrObj.report
+    const matchedName = typeof factualOrObj === 'object' ? factualOrObj.matchedPersonName : ''
+
     if (!useAI || skipHumanize) {
+      recordConversationTurn(session, text, factualReply, matchedName)
       return { userProfile, reply: factualReply, aiUsed: false }
     }
-    const aiRes = await humanizeWhatsAppReplyWithGemini(activeGeminiKey, userProfile, text, factualReply)
-    if (aiRes?.text) {
-      return { userProfile, reply: aiRes.text, aiUsed: true, aiModel: aiRes.model }
+    const aiRes = await humanizeWhatsAppReplyWithGemini(
+      activeGeminiKey,
+      userProfile,
+      text,
+      factualReply,
+      session.turns
+    )
+    const finalText = aiRes?.text || factualReply
+    recordConversationTurn(session, text, finalText, matchedName)
+    return {
+      userProfile,
+      reply: finalText,
+      aiUsed: Boolean(aiRes?.text),
+      aiModel: aiRes?.model,
     }
-    return { userProfile, reply: factualReply, aiUsed: false }
   }
 
-  // 1. Opciones numéricas rápidas (respuesta inmediata sin necesidad de reescritura pesada)
+  // 1. Opciones numéricas rápidas
   if (!norm || norm === 'menu' || norm === 'ayuda' || norm === 'inicio' || norm === '0') {
-    return { userProfile, reply: buildMenuMessage(userProfile), aiUsed: false }
+    const menu = buildMenuMessage(userProfile)
+    recordConversationTurn(session, text, menu)
+    return { userProfile, reply: menu, aiUsed: false }
   }
   if (norm === '1') {
     return finalizeReply(await handlePasesVigentes(supabase, userProfile))
@@ -768,7 +1123,7 @@ export async function processMedicalMessage(supabase, senderPhone, rawText, conf
     }
     return {
       userProfile,
-      reply: `🔍 Escribe el nombre o ficha de la persona que quieres ubicar.\n_Ejemplo: "Dónde está José Zacarías Arana"_`,
+      reply: `🔍 Dime el nombre o ficha de la persona (ej: _"¿Dónde está Alberto Damián Quiñones?"_).`,
       aiUsed: false,
     }
   }
@@ -776,27 +1131,51 @@ export async function processMedicalMessage(supabase, senderPhone, rawText, conf
     if (userProfile.rol === 'ADMIN_MEDICO') {
       return finalizeReply(await handlePharmacyQuery(supabase, userProfile, 'stock bajo'))
     }
-    return finalizeReply(await handlePasesVigentes(supabase, userProfile))
+    return finalizeReply(await handleCalendarioQuincenales(supabase, userProfile, 'TODOS'))
   }
   if (norm === '4') {
-    return finalizeReply(await handleClinicSummary(supabase, userProfile))
+    if (userProfile.rol === 'ADMIN_MEDICO') {
+      return finalizeReply(await handleCalendarioQuincenales(supabase, userProfile, 'TODOS'))
+    }
+    return finalizeReply(await handleEscalafonVacantes(supabase))
+  }
+  if (norm === '5') {
+    return finalizeReply(await handleEscalafonVacantes(supabase))
   }
 
-  // 2. Si Gemini IA está activo, clasificar primero la intención natural del lenguaje humano
+  // 2. Clasificación fluida con memoria conversacional usando Gemini IA
   if (useAI) {
-    const intent = await extractNaturalIntentWithGemini(activeGeminiKey, text, userProfile)
+    const intent = await extractNaturalIntentWithGemini(
+      activeGeminiKey,
+      text,
+      userProfile,
+      session.turns,
+      session.lastPersonName
+    )
     if (intent?.accion) {
       if (intent.accion === 'MENU') {
         return finalizeReply(buildMenuMessage(userProfile), false)
       }
       if (intent.accion === 'CONVERSACION') {
         return finalizeReply(
-          `El usuario envió un mensaje cordial o de cierre ("${text}"). Respóndele de forma breve, amable y natural recordándole que quedas a la orden para consultar pases médicos, ubicación de personal o farmacia.`,
+          `El usuario envió un mensaje cordial o de seguimiento ("${text}"). Contesta con calidez, naturalidad y brevedad como compañero de RH/Clínica, manteniendo el hilo de la conversación.`,
           false
         )
       }
       if (intent.accion === 'PASES_HOY') {
         return finalizeReply(await handlePasesVigentes(supabase, userProfile))
+      }
+      if (intent.accion === 'CALENDARIO_DESCANSO') {
+        return finalizeReply(await handleCalendarioQuincenales(supabase, userProfile, 'DESCANSO'))
+      }
+      if (intent.accion === 'CALENDARIO_TRABAJANDO') {
+        return finalizeReply(await handleCalendarioQuincenales(supabase, userProfile, 'TRABAJANDO'))
+      }
+      if (intent.accion === 'CALENDARIO_QUINCENALES') {
+        return finalizeReply(await handleCalendarioQuincenales(supabase, userProfile, 'TODOS'))
+      }
+      if (intent.accion === 'ESCALAFON_VACANTES') {
+        return finalizeReply(await handleEscalafonVacantes(supabase))
       }
       if (intent.accion === 'STOCK_BAJO') {
         return finalizeReply(await handlePharmacyQuery(supabase, userProfile, 'stock bajo'))
@@ -807,15 +1186,29 @@ export async function processMedicalMessage(supabase, senderPhone, rawText, conf
       if (intent.accion === 'RESUMEN_CLINICA') {
         return finalizeReply(await handleClinicSummary(supabase, userProfile))
       }
-      if (intent.accion === 'BUSCAR_PERSONA' && intent.busqueda) {
-        return finalizeReply(await handlePersonLookup(supabase, userProfile, intent.busqueda))
+      if (intent.accion === 'BUSCAR_PERSONA') {
+        const queryPerson = (intent.busqueda || session.lastPersonName || '').trim()
+        if (queryPerson) {
+          return finalizeReply(await handlePersonLookup(supabase, userProfile, queryPerson))
+        }
       }
     }
   }
 
-  // 3. Fallback determinístico (Nivel 1): si Gemini no está activo o no respondió
+  // 3. Respaldo determinístico si Gemini no respondió
   if (norm === 'hola' || norm === 'buenas' || norm === 'buenos dias' || norm === 'buenas tardes') {
-    return { userProfile, reply: buildMenuMessage(userProfile), aiUsed: false }
+    const menu = buildMenuMessage(userProfile)
+    recordConversationTurn(session, text, menu)
+    return { userProfile, reply: menu, aiUsed: false }
+  }
+
+  if (norm.includes('quincenal') || norm.includes('descansando') || norm.includes('calendario') || (norm.includes('quien') && (norm.includes('regresa') || norm.includes('trabajando')))) {
+    const mode = norm.includes('descans') || norm.includes('regresa') ? 'DESCANSO' : norm.includes('trabaj') ? 'TRABAJANDO' : 'TODOS'
+    return finalizeReply(await handleCalendarioQuincenales(supabase, userProfile, mode))
+  }
+
+  if (norm.includes('vacante') || norm.includes('escalafon') || norm.includes('convocatoria')) {
+    return finalizeReply(await handleEscalafonVacantes(supabase))
   }
 
   if (norm.includes('resumen') || norm.includes('reporte clinico') || norm.includes('consultas hoy') || norm.includes('cuantas consultas')) {
@@ -828,8 +1221,6 @@ export async function processMedicalMessage(supabase, senderPhone, rawText, conf
     norm.includes('farmacia') ||
     norm.includes('medicamento') ||
     norm.includes('medicina') ||
-    norm.includes('cuanto ') ||
-    norm.includes('cuantos ') ||
     norm.includes('paracetamol') ||
     norm.includes('ibuprofeno') ||
     norm.includes('ketorolaco') ||
@@ -847,8 +1238,7 @@ export async function processMedicalMessage(supabase, senderPhone, rawText, conf
   if (
     (norm.includes('quien') || norm.includes('quienes') || norm.includes('lista') || norm.includes('cuales') || norm.includes('todos') || norm.includes('pases')) &&
     (norm.includes('pase') || norm.includes('medico') || norm.includes('clinica') || norm.includes('traslado') || norm.includes('hospital')) &&
-    tokensLeft.length <= 1 &&
-    !tokensLeft.some((t) => t.length >= 4 && !['quien', 'quienes', 'lista', 'todos', 'cuales', 'vigentes', 'activos', 'area', 'depto', 'departamento', 'gente', 'personal'].includes(t))
+    tokensLeft.length <= 1
   ) {
     return finalizeReply(await handlePasesVigentes(supabase, userProfile))
   }
@@ -857,5 +1247,10 @@ export async function processMedicalMessage(supabase, senderPhone, rawText, conf
     return finalizeReply(await handlePersonLookup(supabase, userProfile, text))
   }
 
-  return finalizeReply(`🤔 No entendí del todo tu mensaje.\n\n` + buildMenuMessage(userProfile))
+  // Si pregunta "¿cuándo regresa?" o "¿y qué rol tiene?" sin nombrar a nadie, usar la última persona consultada
+  if (session.lastPersonName && (norm.includes('regresa') || norm.includes('descans') || norm.includes('cama') || norm.includes('pase') || norm.includes('rol') || norm.includes('trabaja'))) {
+    return finalizeReply(await handlePersonLookup(supabase, userProfile, session.lastPersonName))
+  }
+
+  return finalizeReply(`No logré ubicar qué dato necesitas revisar.\n\n` + buildMenuMessage(userProfile))
 }

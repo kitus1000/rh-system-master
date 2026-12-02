@@ -158,3 +158,134 @@ export function calculateDailyStatus(
         details: 'No asignar'
     }
 }
+
+export type RosterProjection = {
+    todayStatus: DailyStatus
+    esquemaLabel: string
+    diasTrabajo?: number
+    diasDescanso?: number
+    dayInPhase?: number
+    phaseTotal?: number
+    nextTransitionDate: string | null // YYYY-MM-DD
+    nextTransitionLabel: string
+}
+
+export function parseRolPattern(rolTipo?: string | null): { dias_trabajo: number; dias_descanso: number; tipo_rol: string } | null {
+    const raw = String(rolTipo || '').trim()
+    const match = raw.match(/(\d+)\s*[xX×\/-]\s*(\d+)/)
+    if (!match) return null
+    const wt = Number(match[1])
+    const rd = Number(match[2])
+    if (wt <= 0 || rd <= 0) return null
+    return { dias_trabajo: wt, dias_descanso: rd, tipo_rol: `${wt}x${rd}` }
+}
+
+export function computeRosterProjection(
+    esquema: ActiveEsquema | null,
+    incidents: Incident[],
+    refDate: Date = new Date()
+): RosterProjection {
+    const todayClean = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate(), 12, 0, 0)
+    const todayStatus = calculateDailyStatus(todayClean, esquema, incidents)
+
+    if (todayStatus.status === 'Incidencia') {
+        const targetStr = format(todayClean, 'yyyy-MM-dd')
+        const activeInc = incidents.find(inc => {
+            const s = inc.fecha_inicio.includes('T') ? inc.fecha_inicio.split('T')[0] : inc.fecha_inicio
+            const e = inc.fecha_fin.includes('T') ? inc.fecha_fin.split('T')[0] : inc.fecha_fin
+            return targetStr >= s && targetStr <= e
+        })
+        const endStr = activeInc ? (activeInc.fecha_fin.includes('T') ? activeInc.fecha_fin.split('T')[0] : activeInc.fecha_fin) : null
+        const returnDate = endStr ? addDays(parseISO(endStr), 1) : null
+        return {
+            todayStatus,
+            esquemaLabel: todayStatus.label,
+            nextTransitionDate: returnDate ? format(returnDate, 'yyyy-MM-dd') : null,
+            nextTransitionLabel: returnDate
+                ? `Regresa tras ${todayStatus.label.toLowerCase()} el ${format(returnDate, 'dd/MM/yyyy')}`
+                : todayStatus.details || 'Con incidencia registrada',
+        }
+    }
+
+    if (!esquema) {
+        return {
+            todayStatus,
+            esquemaLabel: 'Sin esquema asignado',
+            nextTransitionDate: null,
+            nextTransitionLabel: 'Sin fecha de inicio de rol',
+        }
+    }
+
+    if (esquema.tipo === 'rol' && esquema.data?.cat_tipos_rol && esquema.data?.fecha_inicio) {
+        const { dias_trabajo, dias_descanso, tipo_rol } = esquema.data.cat_tipos_rol
+        const cycle = dias_trabajo + dias_descanso
+        const start = parseISO(String(esquema.data.fecha_inicio).split('T')[0])
+        const elapsed = differenceInCalendarDays(todayClean, start)
+
+        if (elapsed < 0) {
+            return {
+                todayStatus,
+                esquemaLabel: `${tipo_rol} (${dias_trabajo}x${dias_descanso})`,
+                diasTrabajo: dias_trabajo,
+                diasDescanso: dias_descanso,
+                nextTransitionDate: format(start, 'yyyy-MM-dd'),
+                nextTransitionLabel: `Inicia rol el ${format(start, 'dd/MM/yyyy')}`,
+            }
+        }
+
+        if (cycle > 0) {
+            const dayInCycle = elapsed % cycle
+            if (dayInCycle < dias_trabajo) {
+                const daysLeftWork = dias_trabajo - dayInCycle
+                const nextRest = addDays(todayClean, daysLeftWork)
+                return {
+                    todayStatus,
+                    esquemaLabel: `${tipo_rol} (${dias_trabajo}x${dias_descanso})`,
+                    diasTrabajo: dias_trabajo,
+                    diasDescanso: dias_descanso,
+                    dayInPhase: dayInCycle + 1,
+                    phaseTotal: dias_trabajo,
+                    nextTransitionDate: format(nextRest, 'yyyy-MM-dd'),
+                    nextTransitionLabel: `Sale a descanso el ${format(nextRest, 'dd/MM/yyyy')}`,
+                }
+            } else {
+                const dayInRest = dayInCycle - dias_trabajo
+                const daysLeftRest = dias_descanso - dayInRest
+                const nextWork = addDays(todayClean, daysLeftRest)
+                return {
+                    todayStatus,
+                    esquemaLabel: `${tipo_rol} (${dias_trabajo}x${dias_descanso})`,
+                    diasTrabajo: dias_trabajo,
+                    diasDescanso: dias_descanso,
+                    dayInPhase: dayInRest + 1,
+                    phaseTotal: dias_descanso,
+                    nextTransitionDate: format(nextWork, 'yyyy-MM-dd'),
+                    nextTransitionLabel: `Regresa a trabajar el ${format(nextWork, 'dd/MM/yyyy')}`,
+                }
+            }
+        }
+    }
+
+    if (esquema.tipo === 'turno') {
+        const tName = esquema.data?.turnos?.nombre || 'Turno Fijo'
+        const dow = todayClean.getDay()
+        const daysToNext = dow === 0 ? 1 : 7 - dow
+        const target = addDays(todayClean, daysToNext)
+        return {
+            todayStatus,
+            esquemaLabel: `Turno: ${tName}`,
+            nextTransitionDate: format(target, 'yyyy-MM-dd'),
+            nextTransitionLabel:
+                dow === 0
+                    ? `Regresa a trabajar el ${format(target, 'dd/MM/yyyy')}`
+                    : `Descansa el domingo ${format(target, 'dd/MM/yyyy')}`,
+        }
+    }
+
+    return {
+        todayStatus,
+        esquemaLabel: 'Sin esquema',
+        nextTransitionDate: null,
+        nextTransitionLabel: 'Sin rol definido',
+    }
+}

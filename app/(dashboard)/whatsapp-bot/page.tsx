@@ -29,8 +29,8 @@ export default function WhatsAppBotPage() {
   const [simRunning, setSimRunning] = useState(false)
   const [simResponse, setSimResponse] = useState<any>(null)
 
-  // Conexión opcional a Worker QR (Local http://localhost:3099 o Nube Render 24/7)
-  const [workerUrl, setWorkerUrl] = useState('http://localhost:3099')
+  // Conexión opcional a Worker QR (Nube Render 24/7 por defecto)
+  const [workerUrl, setWorkerUrl] = useState('https://bacis-whatsapp-bot.onrender.com')
   const [workerStatus, setWorkerStatus] = useState<any>(null)
   const [workerError, setWorkerError] = useState('')
   const [checkingWorker, setCheckingWorker] = useState(false)
