@@ -33,10 +33,13 @@ CREATE TABLE IF NOT EXISTS logistica_acceso_firmas (
 
 -- 4. SEGURIDAD (RLS)
 ALTER TABLE logistica_accesos ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Auth All Accesos" ON logistica_accesos;
 CREATE POLICY "Auth All Accesos" ON logistica_accesos FOR ALL USING (true);
 
 ALTER TABLE logistica_acceso_pasajeros ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Auth All Pasajeros" ON logistica_acceso_pasajeros;
 CREATE POLICY "Auth All Pasajeros" ON logistica_acceso_pasajeros FOR ALL USING (true);
 
 ALTER TABLE logistica_acceso_firmas ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Auth All Firmas" ON logistica_acceso_firmas;
 CREATE POLICY "Auth All Firmas" ON logistica_acceso_firmas FOR ALL USING (true);
