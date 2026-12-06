@@ -1,18 +1,27 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import dynamic from 'next/dynamic'
 import { supabase } from '@/utils/supabase/client'
 import { 
     Search, Mail, Phone, ShieldAlert, CheckCircle, Calendar, 
     Clock, Bus, Plane, Car, Lock, Cpu, ChevronRight, 
     Printer, X, LogOut, MapPin, User, Users, RefreshCw, AlertCircle, AlertTriangle,
-    ArrowRight, Armchair, HelpCircle, HardHat, FileText, Check, ArrowLeft
+    ArrowRight, Armchair, HelpCircle, HardHat, FileText, Check, ArrowLeft, Truck
 } from 'lucide-react'
 import Link from 'next/link'
 
+const ChoferSalidasDurangoWidget = dynamic(
+    () => import('@/app/(dashboard)/logistica/choferes/ChoferSalidasDurangoWidget'),
+    {
+        ssr: false,
+        loading: () => <div className="p-8 text-center text-xs text-amber-400 font-bold">Cargando panel de choferes Durango-Bacis...</div>,
+    }
+)
+
 export default function ReservarViajePublico() {
-    // Mode: 'menu' | 'request' | 'query' | 'pass' | 'own_travel'
-    const [mode, setMode] = useState<'menu' | 'request' | 'query' | 'pass' | 'own_travel'>('menu')
+    // Mode: 'menu' | 'request' | 'query' | 'pass' | 'own_travel' | 'driver_salida'
+    const [mode, setMode] = useState<'menu' | 'request' | 'query' | 'pass' | 'own_travel' | 'driver_salida'>('menu')
     const [savedPhone, setSavedPhone] = useState(false)
     const [loading, setLoading] = useState(false)
     const [errorMsg, setErrorMsg] = useState('')
@@ -436,7 +445,7 @@ export default function ReservarViajePublico() {
                             {/* Own travel option */}
                             <button
                                 onClick={() => { setMode('own_travel'); setErrorMsg(''); setSuccessMsg(''); }}
-                                className="sm:col-span-2 bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-850 hover:border-emerald-500/50 p-6 rounded-2xl text-left transition-all duration-300 group flex flex-col justify-between h-48 relative overflow-hidden"
+                                className="sm:col-span-2 bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-850 hover:border-emerald-500/50 p-6 rounded-2xl text-left transition-all duration-300 group flex flex-col justify-between h-44 relative overflow-hidden"
                             >
                                 <div className="absolute top-0 right-0 w-24 h-24 bg-emerald-500/5 rounded-full blur-xl group-hover:bg-emerald-500/10 transition-all" />
                                 <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 rounded-xl w-fit">
@@ -445,6 +454,21 @@ export default function ReservarViajePublico() {
                                 <div>
                                     <h3 className="text-md font-bold text-white uppercase tracking-wider group-hover:text-emerald-400 transition-colors">3. Viajar por mi cuenta</h3>
                                     <p className="text-[10px] text-zinc-500 mt-1 leading-relaxed">Avisa que viajarás independiente a Durango. Te confirmaremos por WhatsApp.</p>
+                                </div>
+                            </button>
+
+                            {/* Driver salida Durango-Bacis option */}
+                            <button
+                                onClick={() => { setMode('driver_salida'); setErrorMsg(''); setSuccessMsg(''); }}
+                                className="sm:col-span-2 bg-zinc-900/80 hover:bg-zinc-900 border border-amber-500/30 hover:border-amber-400 p-6 rounded-2xl text-left transition-all duration-300 group flex flex-col justify-between h-44 relative overflow-hidden"
+                            >
+                                <div className="absolute top-0 right-0 w-28 h-28 bg-amber-500/10 rounded-full blur-xl group-hover:bg-amber-500/20 transition-all" />
+                                <div className="p-3 bg-amber-500/15 border border-amber-500/30 text-amber-400 rounded-xl w-fit">
+                                    <Truck className="w-6 h-6" />
+                                </div>
+                                <div>
+                                    <h3 className="text-md font-bold text-amber-400 uppercase tracking-wider group-hover:text-amber-300 transition-colors">4. 🛻 Salida de Camioneta / Chofer (Durango - Bacis)</h3>
+                                    <p className="text-[10px] text-zinc-400 mt-1 leading-relaxed">Confirma que ya vas de salida, revisa tu vale de diésel en Durango y reporta qué show hay en el camino.</p>
                                 </div>
                             </button>
                         </div>
@@ -939,6 +963,24 @@ export default function ReservarViajePublico() {
                                 </button>
                             </form>
                         )}
+                    </div>
+                )}
+
+                {/* 6. DRIVER SALIDA / DURANGO-BACIS LIVE CONFIRMATION */}
+                {mode === 'driver_salida' && (
+                    <div className="w-full max-w-3xl space-y-4 animate-in fade-in duration-300">
+                        <div className="flex items-center justify-between bg-zinc-900/80 border border-zinc-800 rounded-2xl px-4 py-3">
+                            <button
+                                onClick={() => setMode('menu')}
+                                className="flex items-center gap-2 text-xs font-bold text-amber-400 hover:text-amber-300"
+                            >
+                                <ArrowLeft className="w-4 h-4" /> Volver al Menú
+                            </button>
+                            <span className="text-[10px] font-black uppercase text-zinc-400 tracking-wider">
+                                Confirmación de Salidas Durango ↔ Bacis
+                            </span>
+                        </div>
+                        <ChoferSalidasDurangoWidget darkTheme />
                     </div>
                 )}
 

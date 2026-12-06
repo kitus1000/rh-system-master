@@ -344,6 +344,13 @@ const navigationGroups = [
     defaultExpanded: true,
     items: [
       {
+        name: '🛻 Salidas, Firmas y Diésel',
+        href: '/logistica/accesos',
+        keywords: 'salidas camionetas firmas diesel durango bacis accesos caseta autorizacion rh vale',
+        icon: ShieldCheck,
+        roles: [...ALL_LEADERS_AND_RH, 'Chofer', 'Caseta', 'Seguridad Patrimonial'],
+      },
+      {
         name: '📅 Viajes Programados',
         href: '/transporte',
         keywords: 'viajes camiones rutas transporte',

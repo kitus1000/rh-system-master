@@ -14,7 +14,13 @@ import {
 import SignatureCanvas from 'react-signature-canvas'
 import { jsPDF } from 'jspdf'
 import Link from 'next/link'
+import dynamic from 'next/dynamic'
 import empleadosOfflineJson from '@/app/data/empleados_offline.json'
+
+const ChoferSalidasDurangoWidget = dynamic(() => import('./ChoferSalidasDurangoWidget'), {
+  ssr: false,
+  loading: () => <div className="p-6 text-center text-xs font-bold text-zinc-500">Cargando salidas y diésel...</div>,
+})
 
 interface Chofer {
   id_empleado: string
@@ -129,7 +135,7 @@ function playBeep(success = true) {
 
 export default function ChoferesClient() {
   const { profile } = useAuth()
-  const [activeTab, setActiveTab] = useState<'bitacora_ruta' | 'reporte' | 'programar' | 'historial'>('bitacora_ruta')
+  const [activeTab, setActiveTab] = useState<'bitacora_ruta' | 'salidas_durango' | 'reporte' | 'programar' | 'historial'>('bitacora_ruta')
   
   // Validación de Rol (Chofer vs Administrador/RH)
   const isRHOrAdmin = profile?.rol === 'Administrativo' || 
@@ -1395,18 +1401,21 @@ export default function ChoferesClient() {
       )}
 
       {/* Pestañas de Navegación */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-1.5 bg-zinc-200/80 rounded-2xl">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-1.5 bg-zinc-200/80 rounded-2xl">
         <button onClick={() => setActiveTab('bitacora_ruta')} className={`py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${activeTab === 'bitacora_ruta' ? 'bg-emerald-600 text-white shadow-md' : 'text-zinc-700 hover:text-black'}`}>
           <Bus className="w-4 h-4" /> 1. Ruta y Pasaje QR
         </button>
+        <button onClick={() => setActiveTab('salidas_durango')} className={`py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${activeTab === 'salidas_durango' ? 'bg-amber-500 text-black shadow-md' : 'text-zinc-700 hover:text-black'}`}>
+          <Truck className="w-4 h-4" /> 2. Salidas / Diésel Dgo
+        </button>
         <button onClick={() => setActiveTab('reporte')} className={`py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${activeTab === 'reporte' ? 'bg-white shadow-sm text-zinc-900' : 'text-zinc-700 hover:text-black'}`}>
-          <FileSignature className="w-4 h-4 text-emerald-600" /> 2. Checklist Mecánico
+          <FileSignature className="w-4 h-4 text-emerald-600" /> 3. Checklist Mecánico
         </button>
         <button onClick={() => setActiveTab('programar')} className={`py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${activeTab === 'programar' ? 'bg-white shadow-sm text-zinc-900' : 'text-zinc-700 hover:text-black'}`}>
-          <Calendar className="w-4 h-4 text-indigo-600" /> 3. Programar Salida
+          <Calendar className="w-4 h-4 text-indigo-600" /> 4. Programar Salida
         </button>
         <button onClick={() => setActiveTab('historial')} className={`py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${activeTab === 'historial' ? 'bg-zinc-900 text-white shadow-md' : 'text-zinc-700 hover:text-black'}`}>
-          <History className="w-4 h-4 text-amber-400" /> 4. Historial ({rutasQrGlobal.length + miHistorial.length})
+          <History className="w-4 h-4 text-amber-400" /> 5. Historial ({rutasQrGlobal.length + miHistorial.length})
         </button>
       </div>
 
@@ -1720,6 +1729,17 @@ export default function ChoferesClient() {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* TAB: SALIDAS DE CAMIONETAS, DIÉSEL DURANGO Y QUÉ SHOW EN RUTA */}
+      {/* ============================================================ */}
+      {activeTab === 'salidas_durango' && (
+        <div className="animate-in fade-in">
+          <ChoferSalidasDurangoWidget
+            defaultChoferNombre={selectedChoferObj?.nombre || profile?.nombre_completo || ''}
+          />
         </div>
       )}
 
