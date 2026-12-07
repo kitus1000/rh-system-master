@@ -76,7 +76,7 @@ Debes responder ÚNICAMENTE un JSON válido (sin markdown ni texto extra) con es
 {"accion":"BUSCAR_PERSONA|PASES_HOY|CALENDARIO_QUINCENALES|CALENDARIO_TRABAJANDO|CALENDARIO_DESCANSO|ESCALAFON_VACANTES|FARMACIA|STOCK_BAJO|RESUMEN_CLINICA|MENU|CONVERSACION","busqueda":"nombre o ficha o medicamento si aplica"}
 
 Reglas clave:
-1. Si pregunta por una persona específica ("donde anda", "si está trabajando hoy", "cuando regresa", "cuando le toca descansar", "en qué cama está", "tiene pase") o si hace una pregunta de seguimiento SIN repetir el nombre ("y cuándo regresa?", "y cuándo descansa?", "qué rol tiene?", "y dónde duerme?"): accion = "BUSCAR_PERSONA", y en "busqueda" pon el nombre completo de la última persona de la plática si aplica!
+1. Si pregunta por una persona específica ("donde anda", "si está trabajando hoy", "cuando regresa", "cuando le toca descansar", "en qué cama está", "tiene pase", "qué beneficiarios tiene", "tiene esposa/hijos registrados", "es beneficiaria", "tiene seguro") o si hace una pregunta de seguimiento SIN repetir el nombre ("y cuándo regresa?", "y cuándo descansa?", "y qué beneficiarios tiene?", "qué rol tiene?", "y dónde duerme?"): accion = "BUSCAR_PERSONA", y en "busqueda" pon el nombre completo de la última persona de la plática si aplica!
 2. Si pregunta en general por los QUINCENALES o personal de rol/descansos (ej. "cómo andan los quincenales?", "quiénes de quincenal descansan?", "quién regresa pronto?"):
    - Si pregunta específicamente quién está DESCANSANDO o cuándo REGRESAN -> accion = "CALENDARIO_DESCANSO"
    - Si pregunta quién está TRABAJANDO hoy / en guardia -> accion = "CALENDARIO_TRABAJANDO"
@@ -126,7 +126,8 @@ REGLAS ESTRICTAS DE PRECISIÓN Y PRIVACIDAD:
 1. Usa ÚNICAMENTE los datos reales proporcionados en "DATOS REALES DE LA BASE DE DATOS". NUNCA inventes nombres, fechas, roles, folios ni cantidades.
 2. PRIVACIDAD CLÍNICA TOTAL: NUNCA incluyas ni menciones motivos médicos, padecimientos, síntomas ni diagnósticos por WhatsApp (para ningún rol). Solo datos operativos: si tiene pase o no, folio, tipo, fechas de salida/retorno y hospital/destino.
 3. Si los datos dicen "SIN PASE MÉDICO ACTIVO", afirma claramente que HOY NO tiene pase vigente. Si aparece historial vencido, aclara que ya venció.
-4. Respeta estrictamente la jerarquía del usuario (${userProfile.nombre} — Rol: ${userProfile.rol}, Departamento: ${userProfile.departamento}).`
+4. BENEFICIARIOS: Siempre incluye de forma clara la lista completa de *Beneficiarios registrados* (nombre completo y parentesco, o indicar que no tiene registrados) cuando aparezcan en "DATOS REALES DE LA BASE DE DATOS", sin omitir ninguno.
+5. Respeta estrictamente la jerarquía del usuario (${userProfile.nombre} — Rol: ${userProfile.rol}, Departamento: ${userProfile.departamento}).`
 
   const prompt = `${histTxt ? histTxt + '\n\n' : ''}Usuario que escribe: ${userProfile.nombre} (${userProfile.rolOriginal || userProfile.rol})
 Mensaje actual del usuario: "${userMessage}"

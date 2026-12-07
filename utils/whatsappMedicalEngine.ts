@@ -148,7 +148,45 @@ const STOPWORDS = new Set([
   'quincenal', 'quincenales', 'semanal', 'semanales', 'calendario', 'rol', 'roles', 'turno', 'turnos',
   'trabaja', 'trabajando', 'laborando', 'descanso', 'descansando', 'regresa', 'regresan', 'vuelve', 'toca', 'cuando',
   'vacante', 'vacantes', 'escalafon', 'convocatoria', 'puesto', 'cama', 'cuarto', 'campamento',
+  'beneficiario', 'beneficiarios', 'beneficiaria', 'beneficiarias', 'familiar', 'familiares', 'familia',
+  'esposa', 'esposo', 'conyuge', 'hijo', 'hija', 'hijos', 'hijas', 'madre', 'padre', 'parentesco',
+  'seguro', 'derechohabiente', 'derechohabientes', 'registrado', 'registrada', 'registrados', 'registradas', 'quienes',
 ])
+
+function isRealBeneficiaryRow(pac: any, empFullName = ''): boolean {
+  if (!pac || !pac.nombre_completo) return false
+  const par = normalizeText(pac.parentesco || '')
+  if (
+    par === 'titular' ||
+    par === 'titular trabajador' ||
+    par === 'trabajador' ||
+    par === 'ella misma' ||
+    par === 'el mismo' ||
+    par === 'ello mismo' ||
+    par === 'mismo trabajador'
+  ) {
+    return false
+  }
+  if (!par && empFullName) {
+    const pNorm = normalizeText(pac.nombre_completo)
+    const eNorm = normalizeText(empFullName)
+    if (pNorm && pNorm === eNorm) return false
+  }
+  return true
+}
+
+function dedupeBeneficiaries(rows: any[], empFullName = ''): any[] {
+  const seen = new Set<string>()
+  const out: any[] = []
+  for (const r of rows) {
+    if (!isRealBeneficiaryRow(r, empFullName)) continue
+    const key = normalizeText(r.nombre_completo || '')
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push(r)
+  }
+  return out
+}
 
 function extractSearchTokens(text = ''): string[] {
   return normalizeText(text)
@@ -653,37 +691,135 @@ async function handlePersonLookup(
   const tokens = extractSearchTokens(rawQuery)
   if (tokens.length === 0) return { report: `🔍 Dime el nombre o ficha del trabajador que buscas.` }
 
-  const { data: emps } = await supabase
-    .from('empleados')
-    .select('*')
+  const [empsRes, pacsRes] = await Promise.all([
+    supabase.from('empleados').select('*'),
+    supabase
+      .from('pacientes')
+      .select('id_paciente, nombre_completo, parentesco, id_empleado, es_poblacion_general')
+      .order('nombre_completo'),
+  ])
 
-  const scored = (emps || [])
+  const emps = empsRes.data || []
+  const allPacientes = pacsRes.data || []
+  const empById = new Map<string, any>(emps.map((e: any) => [String(e.id_empleado), e]))
+
+  const scoreTextMatch = (targetText: string, numStr = '') => {
+    const normName = normalizeText(targetText)
+    const nameWords = normName.split(' ').filter(Boolean)
+    let score = 0
+    let matchedTokens = 0
+    for (const tok of tokens) {
+      if (numStr && tok === numStr) {
+        score += 100
+        matchedTokens++
+      } else if (nameWords.includes(tok)) {
+        score += 30
+        matchedTokens++
+      } else if (tok.length >= 3 && normName.includes(tok)) {
+        score += 15
+        matchedTokens++
+      }
+    }
+    if (matchedTokens === tokens.length && tokens.length > 0) score += 40
+    return { score, matchedTokens }
+  }
+
+  const scored = emps
     .map((emp: any) => {
       const fullName = getEmpFullName(emp)
-      const normName = normalizeText(fullName)
       const numStr = String(emp.numero_empleado || '').trim()
-      const nameWords = normName.split(' ').filter(Boolean)
-      let score = 0
-      let matchedTokens = 0
-      for (const tok of tokens) {
-        if (numStr && tok === numStr) {
-          score += 100
-          matchedTokens++
-        } else if (nameWords.includes(tok)) {
-          score += 30
-          matchedTokens++
-        } else if (tok.length >= 3 && normName.includes(tok)) {
-          score += 15
-          matchedTokens++
-        }
-      }
-      if (matchedTokens === tokens.length && tokens.length > 0) score += 40
+      const { score, matchedTokens } = scoreTextMatch(fullName, numStr)
       return { emp, fullName, score, matchedTokens }
     })
     .filter((x) => x.matchedTokens > 0 && (tokens.length === 1 ? x.score >= 15 : x.matchedTokens >= Math.min(2, tokens.length)))
     .sort((a, b) => b.score - a.score)
 
-  if (scored.length === 0) return { report: `🔎 No encontré ningún trabajador que coincida con *"${tokens.join(' ')}"*.` }
+  // También buscar coincidencia directa en Beneficiarios (esposa, hijos, familiares)
+  const scoredBenefs = allPacientes
+    .filter((p: any) => {
+      const linkedEmp = p.id_empleado ? empById.get(String(p.id_empleado)) : null
+      return isRealBeneficiaryRow(p, linkedEmp ? getEmpFullName(linkedEmp) : '')
+    })
+    .map((pac: any) => {
+      const { score, matchedTokens } = scoreTextMatch(pac.nombre_completo || '')
+      const linkedEmp = pac.id_empleado ? empById.get(String(pac.id_empleado)) : null
+      return { pac, linkedEmp, score, matchedTokens }
+    })
+    .filter((x) => x.matchedTokens > 0 && (tokens.length === 1 ? x.score >= 15 : x.matchedTokens >= Math.min(2, tokens.length)))
+    .sort((a, b) => b.score - a.score)
+
+  const bestEmpScore = scored[0]?.score || 0
+  const bestBenef = scoredBenefs[0]
+
+  // Si la búsqueda coincide con un BENEFICIARIO (y mejor o sin trabajador coincidente)
+  if (bestBenef && bestBenef.score > bestEmpScore) {
+    const titular = bestBenef.linkedEmp
+    if (titular && userProfile.rol === 'JEFE_DEPARTAMENTO' && !matchesDepartmentScope(userProfile, titular.departamento)) {
+      return {
+        report: `🔒 *Consulta fuera de tu departamento:* El beneficiario *${bestBenef.pac.nombre_completo}* está vinculado a un trabajador de otra área distinta a *${userProfile.departamento}*.`,
+      }
+    }
+
+    const pasesAll = await fetchPasesWithRelations(supabase)
+    const benefPases = pasesAll.filter(
+      (p: any) =>
+        String(p.id_paciente) === String(bestBenef.pac.id_paciente) ||
+        normalizeText(p.pacientes?.nombre_completo || '') === normalizeText(bestBenef.pac.nombre_completo || '')
+    )
+    const activeBenefPass = benefPases.find((p: any) => isPaseVigente(p))
+
+    const titularName = titular ? getEmpFullName(titular) : ''
+    const isTitularActivo = titular && String(titular.estado_empleado || 'Activo').toLowerCase() === 'activo'
+    const otrosBenefs = titular
+      ? dedupeBeneficiaries(
+          allPacientes.filter((p: any) => String(p.id_empleado) === String(titular.id_empleado)),
+          titularName
+        )
+      : []
+
+    const lines = [
+      `👨‍👩‍👧‍👦 *FICHA DE BENEFICIARIO / FAMILIAR*`,
+      `🧑 *${bestBenef.pac.nombre_completo}*`,
+      `🏷️ Parentesco: *${bestBenef.pac.parentesco || (bestBenef.pac.es_poblacion_general ? 'Población General' : 'Beneficiario')}*`,
+      ``,
+    ]
+
+    if (titular) {
+      lines.push(`👷 *Trabajador Titular Vinculado:* ${titularName} (Ficha #${titular.numero_empleado || 'S/N'})`)
+      lines.push(`🏢 Área del Titular: *${titular.departamento || 'Sin asignar'}* — ${titular.puesto || 'General'}`)
+      lines.push(
+        `🛡️ Seguro Médico Mina: *${
+          isTitularActivo
+            ? '✅ VIGENTE (Titular Activo — Atención y medicamento cubiertos)'
+            : `⛔ SIN COBERTURA VIGENTE (Titular en estado: ${titular.estado_empleado || 'Baja'})`
+        }*`
+      )
+    } else {
+      lines.push(`ℹ️ *Tipo:* ${bestBenef.pac.es_poblacion_general ? 'Población General (sin titular de mina)' : 'Sin trabajador titular vinculado aún'}`)
+    }
+
+    if (activeBenefPass) {
+      const destino = activeBenefPass.clinica_destino?.nombre || activeBenefPass.unidad_se_refiere || 'Atención médica externa'
+      lines.push(``)
+      lines.push(`🚨 *PASE MÉDICO VIGENTE HOY:* Folio \`${activeBenefPass.folio || String(activeBenefPass.id_pase).slice(0, 8)}\``)
+      lines.push(`• Salida: *${formatFechaDMY(activeBenefPass.fecha_salida || activeBenefPass.fecha_salida_unidad || activeBenefPass.creado_el)}* | Retorno: *${formatFechaDMY(activeBenefPass.fecha_retorno)}*`)
+      lines.push(`• Destino: *${destino}*`)
+    } else {
+      lines.push(`• Estatus pase médico hoy: ✅ Sin pase médico vigente hoy.`)
+    }
+
+    if (otrosBenefs.length > 0) {
+      lines.push(``)
+      lines.push(`👨‍👩‍👧‍👦 *TODOS LOS BENEFICIARIOS DE ${titularName.toUpperCase()} (${otrosBenefs.length}):*`)
+      otrosBenefs.forEach((b: any) => {
+        lines.push(`• *${b.nombre_completo}* — ${b.parentesco || 'Beneficiario'}`)
+      })
+    }
+
+    return { report: lines.join('\n'), matchedPersonName: titularName || bestBenef.pac.nombre_completo }
+  }
+
+  if (scored.length === 0) return { report: `🔎 No encontré ningún trabajador ni beneficiario que coincida con *"${tokens.join(' ')}"*.` }
 
   const visibleScored =
     userProfile.rol === 'JEFE_DEPARTAMENTO'
@@ -704,6 +840,10 @@ async function handlePersonLookup(
   }
 
   const emp = top.emp
+  const empBeneficiarios = dedupeBeneficiaries(
+    allPacientes.filter((p: any) => String(p.id_empleado) === String(emp.id_empleado)),
+    top.fullName
+  )
   const [pasesAll, consRes, camasRes, empSchedRes] = await Promise.all([
     fetchPasesWithRelations(supabase),
     supabase.from('consultas_medicas').select('fecha, creado_el').eq('id_empleado', emp.id_empleado).order('fecha', { ascending: false }).limit(1),
@@ -783,6 +923,21 @@ async function handlePersonLookup(
     lines.push(`• 🛏️ Campamento: *${camp?.nombre || 'Campamento'}* — Cuarto ${cuarto?.nombre || ''}, Cama #${cama.numero}`)
   }
 
+  // Beneficiarios familiares registrados vinculados al trabajador
+  const seguroActivo = String(emp.estado_empleado || 'Activo').toLowerCase() === 'activo'
+  lines.push(``)
+  lines.push(`👨‍👩‍👧‍👦 *BENEFICIARIOS REGISTRADOS (${empBeneficiarios.length}):*`)
+  if (empBeneficiarios.length === 0) {
+    lines.push(`• Sin beneficiarios familiares registrados en el padrón médico.`)
+  } else {
+    lines.push(
+      `• Seguro Médico Familiar: *${seguroActivo ? '✅ Vigente (Titular Activo)' : `⛔ Sin cobertura (${emp.estado_empleado || 'Baja'})`}*`
+    )
+    empBeneficiarios.forEach((b: any, i: number) => {
+      lines.push(`• ${i + 1}. *${b.nombre_completo}* — Parentesco: *${b.parentesco || 'Beneficiario'}*`)
+    })
+  }
+
   return { report: lines.join('\n'), matchedPersonName: top.fullName }
 }
 
@@ -806,7 +961,7 @@ export async function processServerWhatsAppMessage(senderPhone: string, rawText:
       ``,
       `Puedes preguntarme de forma muy fluida o escribir un número:`,
       `*1* — 🏥 Pases médicos vigentes hoy`,
-      `*2* — 🔍 Ubicar a un trabajador (pase, rol/regreso y cama)`,
+      `*2* — 🔍 Ubicar a un trabajador o beneficiario (beneficiarios, pase, rol/regreso y cama)`,
       userProfile.rol === 'ADMIN_MEDICO' ? `*3* — 💊 Medicamentos con stock bajo` : `*3* — 📆 Calendario de quincenales en mi área`,
       `*4* — 📆 Personal quincenal (trabajando / descansando / cuándo regresan)`,
       `*5* — 🔀 Vacantes abiertas de escalafón`,
@@ -830,7 +985,8 @@ ${hasPrior ? 'Como ya vienen platicando, NO repitas el saludo "¡Hola [Nombre]!"
 REGLAS ESTRICTAS:
 1. Usa ÚNICAMENTE los datos reales proporcionados. NUNCA inventes nada.
 2. PRIVACIDAD CLÍNICA TOTAL: NUNCA menciones motivos médicos, síntomas ni diagnósticos (para ningún rol).
-3. Si los datos dicen "SIN PASE MÉDICO ACTIVO", afirma claramente que HOY NO tiene pase vigente.`
+3. Si los datos dicen "SIN PASE MÉDICO ACTIVO", afirma claramente que HOY NO tiene pase vigente.
+4. BENEFICIARIOS: Siempre incluye de forma clara la lista de *Beneficiarios registrados* (nombre completo y parentesco, o indicar que no tiene registrados) cuando aparezcan en DATOS REALES, sin omitir ninguno.`
 
     const ai = await callGeminiText(
       geminiKey,
@@ -862,7 +1018,7 @@ REGLAS ESTRICTAS:
     const histCtx = `${session.lastPersonName ? `Última persona: ${session.lastPersonName}\n` : ''}${session.turns.slice(-4).map((t) => `${t.role}: ${t.text}`).join('\n')}`
     const intentRes = await callGeminiText(
       geminiKey,
-      `Responde SOLO JSON válido: {"accion":"BUSCAR_PERSONA|PASES_HOY|CALENDARIO_QUINCENALES|CALENDARIO_TRABAJANDO|CALENDARIO_DESCANSO|ESCALAFON_VACANTES|FARMACIA|STOCK_BAJO|MENU|CONVERSACION","busqueda":"nombre o medicamento si aplica"}`,
+      `Responde SOLO JSON válido: {"accion":"BUSCAR_PERSONA|PASES_HOY|CALENDARIO_QUINCENALES|CALENDARIO_TRABAJANDO|CALENDARIO_DESCANSO|ESCALAFON_VACANTES|FARMACIA|STOCK_BAJO|MENU|CONVERSACION","busqueda":"nombre o medicamento si aplica"}. Si pregunta por beneficiarios, esposa, hijos, familiares o seguro de alguien (o pregunta "y sus beneficiarios?" siguiendo la plática), usa accion "BUSCAR_PERSONA" con el nombre de la persona (o la última persona consultada).`,
       `${histCtx ? histCtx + '\n' : ''}Mensaje actual: "${text}"`,
       120
     )

@@ -343,7 +343,7 @@ export default function WhatsAppBotPage() {
               <input
                 value={simText}
                 onChange={(e) => setSimText(e.target.value)}
-                placeholder="Ej. donde esta ruben castro medina / quien tiene pase hoy / stock bajo"
+                placeholder="Ej. que beneficiarios tiene ruben castro / donde esta ... / quien tiene pase hoy"
                 className="w-full px-3 py-2 rounded-xl border border-zinc-300 font-bold"
               />
             </div>
