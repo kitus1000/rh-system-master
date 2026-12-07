@@ -42,25 +42,18 @@ import {
   Sparkles,
   Search,
   X,
+  Network,
+  Lock,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { useAuth } from '@/components/AuthProvider'
-
-const ALL_RH_AND_ADMIN_ROLES = [
-  'Administrativo',
-  'Administrador',
-  'Recursos Humanos',
-  'Jefe de RH Unidad',
-  'Superintendente de RH Corporativo',
-  'Sistemas',
-]
-
-const ALL_LEADERS_AND_RH = [
-  ...ALL_RH_AND_ADMIN_ROLES,
-  'Superintendente',
-  'Jefe de Departamento',
-  'Supervisor',
-]
+import {
+  SUPER_ADMIN_ROLES,
+  ALL_RH_AND_ADMIN_ROLES,
+  ALL_LEADERS_AND_RH,
+  getHierarchyBadgeClasses,
+  getModulesForRole,
+} from '@/utils/rbacHierarchy'
 
 const navigationGroups = [
   {
@@ -90,7 +83,7 @@ const navigationGroups = [
         href: '/empleados/duplicados',
         keywords: 'duplicados rh recursos humanos nombres invertidos jose arana unificar limpiar',
         icon: Sparkles,
-        roles: ALL_LEADERS_AND_RH,
+        roles: ALL_RH_AND_ADMIN_ROLES,
       },
       {
         name: '🔗 Centro Integrado RH 360°',
@@ -104,7 +97,7 @@ const navigationGroups = [
         href: '/chat',
         keywords: 'chat mensajes avisos muro',
         icon: MessageCircle,
-        roles: [...ALL_LEADERS_AND_RH, 'Sindicato'],
+        roles: [...ALL_LEADERS_AND_RH, 'Sindicato', 'Médico', 'Jefe Médico'],
       },
       {
         name: '🤖 Bot WhatsApp Médico',
@@ -175,7 +168,15 @@ const navigationGroups = [
         href: '/autorizaciones',
         keywords: 'aprobar autorizar firmas pendientes',
         icon: CheckSquare,
-        roles: ALL_LEADERS_AND_RH,
+        roles: [
+          ...ALL_LEADERS_AND_RH,
+          'Seguridad Industrial',
+          'Seguridad',
+          'Encargado de Campamento y Comedor',
+          'Médico',
+          'Jefe Médico',
+          'Sindicato',
+        ],
       },
       {
         name: '📊 Pre-Nómina y Asistencia',
@@ -227,7 +228,7 @@ const navigationGroups = [
         href: '/contratistas',
         keywords: 'contratistas empresas imss sua sat gafetes prorrogas',
         icon: HardHat,
-        roles: ALL_LEADERS_AND_RH,
+        roles: [...ALL_LEADERS_AND_RH, 'Seguridad Industrial', 'Seguridad'],
       },
       {
         name: '👷 Portal Externo Contratista',
@@ -265,7 +266,7 @@ const navigationGroups = [
         href: '/lockers',
         keywords: 'lockers casilleros candados llaves fichas qr planograma',
         icon: FolderLock,
-        roles: ALL_LEADERS_AND_RH,
+        roles: [...ALL_LEADERS_AND_RH, 'Encargado de Campamento y Comedor'],
       },
       {
         name: '🍽️ Comedor y Platillos',
@@ -376,14 +377,14 @@ const navigationGroups = [
         href: '/logistica',
         keywords: 'flota vehiculos mantenimiento camiones',
         icon: Truck,
-        roles: [...ALL_LEADERS_AND_RH, 'Chofer'],
+        roles: ALL_LEADERS_AND_RH,
       },
       {
         name: '📊 Supervisión y Reportes',
         href: '/logistica/reportes',
         keywords: 'reportes logistica kilometraje',
         icon: ClipboardList,
-        roles: [...ALL_LEADERS_AND_RH, 'Chofer'],
+        roles: ALL_LEADERS_AND_RH,
       },
     ],
   },
@@ -396,11 +397,18 @@ const navigationGroups = [
     defaultExpanded: true,
     items: [
       {
+        name: '🏛️ Mapa de Jerarquías',
+        href: '/jerarquias',
+        keywords: 'jerarquias permisos roles niveles acceso matriz restringido organigrama',
+        icon: Network,
+        roles: ALL_RH_AND_ADMIN_ROLES,
+      },
+      {
         name: '📚 Catálogos (Deptos y Roles)',
         href: '/catalogos',
         keywords: 'catalogos departamentos roles unidades causas baja',
         icon: Library,
-        roles: ALL_RH_AND_ADMIN_ROLES,
+        roles: SUPER_ADMIN_ROLES,
       },
       {
         name: '🔐 Usuarios y Accesos',
@@ -414,14 +422,25 @@ const navigationGroups = [
         href: '/configuracion',
         keywords: 'configuracion logo empresa',
         icon: Settings,
-        roles: ALL_RH_AND_ADMIN_ROLES,
+        roles: SUPER_ADMIN_ROLES,
       },
       {
         name: 'ℹ️ Acerca del Sistema',
         href: '/acerca-de',
         keywords: 'acerca version ayuda',
         icon: Info,
-        roles: [...ALL_LEADERS_AND_RH, 'Sindicato'],
+        roles: [
+          ...ALL_LEADERS_AND_RH,
+          'Sindicato',
+          'Médico',
+          'Jefe Médico',
+          'Seguridad Industrial',
+          'Seguridad',
+          'Caseta',
+          'Seguridad Patrimonial',
+          'Encargado de Campamento y Comedor',
+          'Chofer',
+        ],
       },
     ],
   },
@@ -436,8 +455,9 @@ interface SidebarProps {
 
 export function Sidebar({ collapsed, onToggle, mobileOpen, onCloseMobile }: SidebarProps) {
   const pathname = usePathname()
-  const { hasAccess } = useAuth()
+  const { profile, hasAccess, hierarchyMeta, isTestModeActive, canUseTestMode } = useAuth()
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
+  const [showBlockedTestLinks, setShowBlockedTestLinks] = useState(false)
   const [mounted, setMounted] = useState(false)
   const [menuSearch, setMenuSearch] = useState('')
   const [companyInfo, setCompanyInfo] = useState<{ nombre: string; logo: string | null }>({
@@ -572,6 +592,37 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onCloseMobile }: Side
         )}
       </div>
 
+      {/* Tarjeta de Jerarquía Activa */}
+      {!collapsed && profile && (
+        <div className="px-3 pt-3 shrink-0">
+          {(() => {
+            const cls = getHierarchyBadgeClasses(hierarchyMeta.badgeColor)
+            return (
+              <div className={cn('rounded-xl border p-2.5 space-y-1', cls.bg, cls.border)}>
+                <div className="flex items-center justify-between gap-1">
+                  <span className={cn('text-[10px] font-black uppercase tracking-wider truncate', cls.text)}>
+                    {hierarchyMeta.iconEmoji} {hierarchyMeta.shortTitle}
+                  </span>
+                  {isTestModeActive && (
+                    <span className="text-[9px] font-black bg-amber-500 text-black px-1.5 py-0.5 rounded uppercase shrink-0">
+                      TEST
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] font-bold text-white truncate">
+                  {profile.nombre_completo || 'Usuario'}
+                </div>
+                {profile.departamento_simulado && (
+                  <div className="text-[10px] text-zinc-400 truncate">
+                    Área: {profile.departamento_simulado}
+                  </div>
+                )}
+              </div>
+            )
+          })()}
+        </div>
+      )}
+
       {/* Buscador Rápido de Módulos (¿A dónde ir?) */}
       {!collapsed && (
         <div className="px-3 pt-3 pb-1 shrink-0">
@@ -602,7 +653,10 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onCloseMobile }: Side
         <nav className="space-y-3 px-2.5">
           {navigationGroups.map((group, idx) => {
             const availableItems = group.items.filter((item) => {
-              const roleAllowed = !item.roles || hasAccess(item.roles)
+              const roleAllowed =
+                !item.roles ||
+                hasAccess(item.roles) ||
+                (item.href === '/jerarquias' && canUseTestMode && isTestModeActive)
               if (!roleAllowed) return false
               if (!normalizedQuery) return true
               const textToMatch = `${item.name} ${item.keywords || ''} ${group.title}`
@@ -715,6 +769,48 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onCloseMobile }: Side
               </div>
             )
           })}
+
+          {/* Sección especial en Modo Prueba: permite probar el aviso de bloqueo RH en pantallas restringidas */}
+          {!collapsed && isTestModeActive && profile && (() => {
+            const { restrictedModules } = getModulesForRole(profile.rol)
+            if (restrictedModules.length === 0) return null
+            return (
+              <div className="pt-3 mt-3 border-t border-zinc-800/80 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowBlockedTestLinks(!showBlockedTestLinks)}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider truncate">
+                    <Lock className="w-3 h-3 shrink-0" />
+                    Probar Bloqueadas ({restrictedModules.length})
+                  </span>
+                  {showBlockedTestLinks ? (
+                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                </button>
+                {showBlockedTestLinks && (
+                  <div className="space-y-0.5 pl-1">
+                    {restrictedModules.map((mod) => (
+                      <Link
+                        key={mod.path}
+                        href={mod.path}
+                        onClick={() => {
+                          if (onCloseMobile) onCloseMobile()
+                        }}
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-zinc-500 hover:text-rose-300 hover:bg-rose-950/40 transition-colors"
+                      >
+                        <Lock className="w-3 h-3 text-rose-500/70 shrink-0" />
+                        <span className="truncate">{mod.name}</span>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
+          })()}
         </nav>
       </div>
 

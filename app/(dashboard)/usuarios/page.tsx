@@ -1,10 +1,11 @@
 'use client'
 
 import { useState, useEffect, useMemo } from 'react'
+import Link from 'next/link'
 import { supabase } from '@/utils/supabase/client'
 import { 
   Users, Shield, Plus, X, Building, Mail, Lock, User as UserIcon, 
-  Edit2, Trash2, Bus, Truck, Stethoscope, RefreshCw, Eye, EyeOff, CheckCircle2, Phone, Search, Save
+  Edit2, Trash2, Bus, Truck, Stethoscope, RefreshCw, Eye, EyeOff, CheckCircle2, Phone, Search, Save, Network
 } from 'lucide-react'
 
 async function safeParseResponse(res: Response) {
@@ -471,6 +472,14 @@ export default function UsuariosPage() {
                 </div>
                 
                 <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                        href="/jerarquias"
+                        className="inline-flex items-center bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-xl font-black text-xs transition-all shadow-sm gap-1.5"
+                    >
+                        <Network className="w-4 h-4" />
+                        <span>🏛️ Mapa de Jerarquías y Permisos</span>
+                    </Link>
+
                     <button
                         type="button"
                         onClick={handleSeedAutorizadores}
