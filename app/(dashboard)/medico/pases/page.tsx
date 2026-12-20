@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from '@/utils/supabase/client'
 import { useAuth } from '@/components/AuthProvider'
 import { jsPDF } from 'jspdf'
+import { safeAddLogoToPDF, safeSavePDF, printHtmlDocumentSafely } from '@/utils/pdfPrintHelpers'
 import { 
     Hospital, Plus, Search, Users, Trash2, ShieldAlert,
     Printer, Plane, Stethoscope, Building, Lock, Unlock, FolderLock,
@@ -381,38 +382,72 @@ export default function PasesPage() {
     }
 
     const exportToPDF = (pase: any) => {
-        const doc = new jsPDF();
-        
-        if (logoBase64) {
-                const imgFormat = logoBase64.substring(logoBase64.indexOf('/') + 1, logoBase64.indexOf(';')).toUpperCase();
-                doc.addImage(logoBase64, imgFormat === 'JPEG' ? 'JPEG' : imgFormat === 'PNG' ? 'PNG' : 'JPEG', 14, 10, 30, 15);
+        try {
+            const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
+            safeAddLogoToPDF(doc, logoBase64, 14, 10, 30, 15);
+
+            doc.setFontSize(14);
+            doc.setTextColor(24, 24, 27);
+            doc.text("GRUPO MINERO BACIS S.A. DE C.V.", 108, 16, { align: "center" });
+            doc.setFontSize(12);
+            doc.text("PASE MEDICO OFICIAL DE REFERENCIA", 108, 23, { align: "center" });
+
+            doc.setFontSize(10);
+            doc.setTextColor(185, 28, 28);
+            doc.text(`FOLIO: ${pase.folio || 'S/N'}`, 196, 16, { align: "right" });
+
+            doc.setDrawColor(200, 200, 200);
+            doc.line(14, 30, 198, 30);
+
+            doc.setTextColor(0, 0, 0);
+            doc.setFontSize(10.5);
+            let y = 39;
+            const lineSpacing = 7;
+
+            const parsedRel = parseRelationAndWorker(pase.parentesco, pase.nombre_trabajador);
+            const pacienteNombre = (pase.pacientes?.nombre_completo || parsedRel.nombre_trabajador || 'SIN ESPECIFICAR').toUpperCase();
+            const displayWorkerName = (parsedRel.nombre_trabajador || pase.nombre_trabajador || '').toUpperCase();
+            const displayParentesco = (parsedRel.parentesco || pase.parentesco || 'TITULAR').toUpperCase();
+            const clinicaOrigen = (pase.clinica_origen?.nombre || pase.unidad_refiere || 'UNIDAD MEDICA BACIS').toUpperCase();
+            const clinicaDestino = (pase.unidad_se_refiere || pase.clinica_destino?.nombre || 'CONSULTORIO MEDICO INDUSTRIAL').toUpperCase();
+            const diagnostico = String(pase.impresion_diagnostica || pase.motivo || 'SE ENVIA PARA VALORACION Y SEGUIMIENTO').trim();
+            const formattedFecha = pase.fecha_salida
+                ? new Date(pase.fecha_salida + 'T12:00:00').toLocaleDateString('es-MX')
+                : new Date().toLocaleDateString('es-MX');
+
+            const addWrappedLine = (label: string, value: string) => {
+                const lines = doc.splitTextToSize(`${label}: ${value || '-'}`, 180);
+                doc.text(lines, 14, y);
+                y += Math.max(lineSpacing, lines.length * 5.5 + 2);
+            };
+
+            addWrappedLine("Paciente", pacienteNombre);
+            addWrappedLine("Trabajador Titular", displayWorkerName || pacienteNombre);
+            addWrappedLine("Parentesco", displayParentesco);
+            addWrappedLine("Fecha de Salida", formattedFecha);
+            addWrappedLine("Unidad que Refiere", clinicaOrigen);
+            addWrappedLine("Clínica Destino", clinicaDestino);
+            addWrappedLine("Urgencia", (pase.urgencia || 'NO').toUpperCase());
+            if (pase.acompanante && pase.acompanante !== 'NO REQUIERE') {
+                addWrappedLine("Acompañante", String(pase.acompanante).toUpperCase());
+            }
+            if (pase.requiere_hotel) {
+                addWrappedLine("Hospedaje Autorizado", (pase.hotel_nombre || 'HOTEL DEL CENTRO').toUpperCase());
+            }
+            addWrappedLine("Diagnóstico / Motivo", diagnostico);
+
+            y = Math.max(y + 18, 155);
+            doc.line(20, y, 90, y);
+            doc.line(120, y, 190, y);
+            doc.setFontSize(9);
+            doc.text((pase.medico_refiere || "Firma del Médico que Refiere").toUpperCase(), 55, y + 6, { align: "center" });
+            doc.text((pase.medico_responsable_unidad || "Vo.Bo. Jefe Médico de Unidad").toUpperCase(), 155, y + 6, { align: "center" });
+
+            safeSavePDF(doc, `Pase_Medico_${pase.folio || 'SN'}`);
+        } catch (err: any) {
+            console.error('Error exportando Pase Médico PDF:', err);
+            alert('Ocurrió un error al descargar el PDF del Pase Médico: ' + (err?.message || err));
         }
-
-        doc.setFontSize(16);
-        doc.text("Pase Médico Oficial", 105, 20, { align: "center" });
-
-        doc.setFontSize(12);
-        let y = 40;
-        const lineSpacing = 8;
-        
-        const displayWorkerName = pase.nombre_trabajador || '';
-        const displayParentesco = pase.parentesco || '';
-        const clinicaDestino = pase.unidad_se_refiere || pase.clinica_destino?.nombre || '';
-        const diagnostico = pase.impresion_diagnostica || '';
-        const formattedFecha = pase.fecha_salida ? new Date(pase.fecha_salida + 'T12:00:00').toLocaleDateString('es-ES') : '';
-
-        doc.text(`Nombre del Trabajador: ${displayWorkerName}`, 14, y); y += lineSpacing;
-        doc.text(`Parentesco: ${displayParentesco}`, 14, y); y += lineSpacing;
-        doc.text(`Fecha: ${formattedFecha}`, 14, y); y += lineSpacing;
-        doc.text(`Clínica Destino: ${clinicaDestino}`, 14, y); y += lineSpacing;
-        doc.text(`Diagnóstico: ${diagnostico}`, 14, y); y += lineSpacing;
-        
-        y += 20;
-        doc.text("_________________________", 14, y);
-        y += lineSpacing;
-        doc.text("Firma del Médico", 14, y);
-
-        doc.save(`Pase_Medico_${pase.folio || 'SN'}.pdf`);
     }
 
     const handlePrintPase = async (pase: any) => {
@@ -449,8 +484,7 @@ export default function PasesPage() {
             doctorRespProfile = medicos.find(m => m.rol === 'Jefe Médico' || (m.rol || '').toLowerCase().includes('jefe médico') || (m.nombre_completo || '').toLowerCase().includes('jefe médico')) || medicos[0]
         }
 
-        const printWindow = window.open('', '_blank', 'width=900,height=1200')
-        if (!printWindow) return
+        const resolvedLogoSrc = logoBase64 || `${window.location.origin}/logo-bacis.png`
 
         const formattedFecha = pase.fecha_salida ? new Date(pase.fecha_salida + 'T12:00:00').toLocaleDateString('es-ES', {
             year: 'numeric', month: '2-digit', day: '2-digit'
@@ -509,7 +543,7 @@ export default function PasesPage() {
 
         const sigRefP2PresentoHTML = pase.fecha_presento_consulta && doctorRefiereProfile?.firma ? '<div style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); opacity: 0.85; pointer-events: none;"><img src="' + doctorRefiereProfile.firma + '" style="max-height: 38px;" /></div>' : '';
 
-        printWindow.document.write(`
+        const htmlContent = `
             <html>
                 <head>
                     <title>Pase Médico - ${pase.pacientes?.nombre_completo || ''}</title>
@@ -724,7 +758,7 @@ export default function PasesPage() {
                             <table class="header-table">
                                 <tr>
                                     <td class="header-logo">
-                                        <img src="${logoBase64 || '/logo-bacis.png'}" class="logo-img" alt="Logo Institucional" />
+                                        <img src="${resolvedLogoSrc}" class="logo-img" alt="Logo Institucional" />
                                     </td>
                                     <td class="header-title">
                                         GRUPO MINERO BACIS
@@ -844,7 +878,7 @@ export default function PasesPage() {
                             <table class="header-table">
                                 <tr>
                                     <td class="header-logo">
-                                        <img src="${logoBase64 || '/logo-bacis.png'}" class="logo-img" alt="Logo Institucional" />
+                                        <img src="${resolvedLogoSrc}" class="logo-img" alt="Logo Institucional" />
                                     </td>
                                     <td class="header-title" style="text-align: left; padding-left: 15px;">
                                         Grupo Minero Bacís S.A. de C.V.
@@ -1043,21 +1077,13 @@ export default function PasesPage() {
                             </table>
                         </div>
                     </div>
-                    
-                    <script>
-                        window.onload = function() {
-                            window.print();
-                            window.close();
-                        }
-                    </script>
                 </body>
             </html>
-        `);
-        printWindow.document.close()
+        `;
+        printHtmlDocumentSafely(htmlContent)
     }
     const handlePrintHotelPase = (pase: any) => {
-        const printWindow = window.open('', '_blank', 'width=850,height=1100')
-        if (!printWindow) return
+        const resolvedLogoSrc = logoBase64 || `${window.location.origin}/logo-bacis.png`
 
         const pacienteNombre = (pase.pacientes?.nombre_completo || pase.nombre_trabajador || '').toUpperCase()
         const acompananteNombre = (pase.acompanante && pase.acompanante !== 'NO REQUIERE' && pase.acompanante !== 'SI' && pase.acompanante !== 'NO') 
@@ -1074,7 +1100,7 @@ export default function PasesPage() {
 
         const hotelNombre = (pase.hotel_nombre || 'HOTEL DEL CENTRO').toUpperCase()
 
-        printWindow.document.write(`
+        const hotelHtml = `
             <html>
                 <head>
                     <title>Pase de Hotel - ${pacienteNombre}</title>
@@ -1217,7 +1243,7 @@ export default function PasesPage() {
                                         GRUPO MINERO BACIS S.A. DE C.V.<br>
                                         UNIDAD "EL HERRERO"
                                     </div>
-                                    <img src="${logoBase64 || '/logo-bacis.png'}" class="header-logo-img" alt="Logo Institucional" />
+                                    <img src="${resolvedLogoSrc}" class="header-logo-img" alt="Logo Institucional" />
                                 </div>
                                 <div class="sub-title">
                                     HOSPEDAJE EN ${hotelNombre}
@@ -1265,7 +1291,7 @@ export default function PasesPage() {
                                         GRUPO MINERO BACIS S.A. DE C.V.<br>
                                         UNIDAD "EL HERRERO"
                                     </div>
-                                    <img src="${logoBase64 || '/logo-bacis.png'}" class="header-logo-img" alt="Logo Institucional" />
+                                    <img src="${resolvedLogoSrc}" class="header-logo-img" alt="Logo Institucional" />
                                 </div>
                                 <div class="sub-title">
                                     HOSPEDAJE EN ${hotelNombre}
@@ -1300,16 +1326,10 @@ export default function PasesPage() {
                             </div>
                         </div>
                     </div>
-                    <script>
-                        window.onload = function() {
-                            window.print();
-                            window.close();
-                        }
-                    </script>
                 </body>
             </html>
-        `)
-        printWindow.document.close()
+        `
+        printHtmlDocumentSafely(hotelHtml)
     }
 
     const filteredPases = pases.filter(p => {

@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { Building, Printer, User, Calendar, Hotel, CheckSquare, ShieldX, Search, Heart } from 'lucide-react'
 import { jsPDF } from 'jspdf'
 import { supabase } from '@/utils/supabase/client'
+import { safeAddLogoToPDF, safeSavePDF, printHtmlDocumentSafely } from '@/utils/pdfPrintHelpers'
 
 export default function PaseHotelPage() {
     const [pacientes, setPacientes] = useState<any[]>([])
@@ -79,39 +80,101 @@ export default function PaseHotelPage() {
     }
 
     const exportHotelPassPDF = (pase?: any) => {
-        const doc = new jsPDF()
-        if (logoBase64) {
-            const imgFormat = logoBase64.substring(logoBase64.indexOf('/') + 1, logoBase64.indexOf(';')).toUpperCase();
-            doc.addImage(logoBase64, imgFormat === 'JPEG' ? 'JPEG' : imgFormat === 'PNG' ? 'PNG' : 'JPEG', 14, 10, 30, 15)
+        try {
+            const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' })
+            const pacienteNombre = (formData.pase_medico || '').toUpperCase().trim() || 'SIN ESPECIFICAR'
+            const acompananteNombre = (formData.acompanante || '').toUpperCase().trim() || 'SIN ACOMPAÑANTE / NO REQUIERE'
+            const hotelNombre = (formData.hotel_nombre || 'HOTEL DEL CENTRO').toUpperCase().trim()
+            const empresaNombre = (formData.empresa || 'GRUPO MINERO BACIS S.A. DE C.V.').toUpperCase().trim()
+            const unidadNombre = (formData.unidad || 'UNIDAD "EL HERRERO"').toUpperCase().trim()
+
+            const fechaSalidaLarga = formData.fecha_salida
+                ? new Date(formData.fecha_salida + 'T12:00:00').toLocaleDateString('es-MX', {
+                      weekday: 'long',
+                      day: 'numeric',
+                      month: 'long',
+                      year: 'numeric',
+                  })
+                : new Date().toLocaleDateString('es-MX', {
+                      weekday: 'long',
+                      day: 'numeric',
+                      month: 'long',
+                      year: 'numeric',
+                  })
+
+            const drawHalfTicket = (topY: number, copyLabel: string) => {
+                doc.setDrawColor(180, 180, 180)
+                doc.roundedRect(14, topY, 188, 118, 3, 3)
+
+                safeAddLogoToPDF(doc, logoBase64, 18, topY + 5, 26, 13)
+
+                doc.setTextColor(0, 0, 0)
+                doc.setFontSize(12)
+                doc.text(empresaNombre, 108, topY + 10, { align: 'center' })
+                doc.setFontSize(10)
+                doc.text(unidadNombre, 108, topY + 16, { align: 'center' })
+
+                doc.setFontSize(11)
+                doc.setTextColor(76, 29, 149)
+                doc.text(`HOSPEDAJE EN ${hotelNombre}`, 108, topY + 25, { align: 'center' })
+                doc.setFontSize(7.5)
+                doc.setTextColor(100, 100, 100)
+                doc.text(copyLabel, 198, topY + 8, { align: 'right' })
+
+                doc.setTextColor(0, 0, 0)
+                doc.setDrawColor(0, 0, 0)
+                doc.setFontSize(9.5)
+                doc.rect(20, topY + 32, 176, 8)
+                doc.text('A FAVOR DE', 24, topY + 37.5)
+
+                doc.rect(20, topY + 40, 58, 10)
+                doc.rect(78, topY + 40, 118, 10)
+                doc.text('PASE MEDICO / PACIENTE', 23, topY + 46.5)
+                doc.text(pacienteNombre.slice(0, 52), 81, topY + 46.5)
+
+                doc.rect(20, topY + 50, 58, 10)
+                doc.rect(78, topY + 50, 118, 10)
+                doc.text('ACOMPAÑANTE', 23, topY + 56.5)
+                doc.text(acompananteNombre.slice(0, 52), 81, topY + 56.5)
+
+                doc.setFontSize(10)
+                doc.text('SALIDA DE LA UNIDAD:', 20, topY + 72)
+                doc.text(fechaSalidaLarga.toUpperCase(), 70, topY + 72)
+                doc.line(20, topY + 74, 196, topY + 74)
+
+                doc.setFontSize(9)
+                doc.text(
+                    `ESTATUS: ${isWorkerBaja ? 'DADO DE BAJA / SUSPENDIDO' : 'AUTORIZADO'}`,
+                    20,
+                    topY + 83
+                )
+
+                doc.line(28, topY + 105, 92, topY + 105)
+                doc.text('FIRMA TRABAJADOR', 60, topY + 110, { align: 'center' })
+
+                doc.line(124, topY + 105, 188, topY + 105)
+                doc.text('FIRMA RH UNIDAD', 156, topY + 110, { align: 'center' })
+            }
+
+            drawHalfTicket(12, 'ORIGINAL')
+
+            doc.setDrawColor(140, 140, 140)
+            doc.line(14, 139, 202, 139)
+            doc.setFontSize(8)
+            doc.setTextColor(110, 110, 110)
+            doc.text('-- CORTAR POR AQUI (ORIGINAL Y COPIA) --', 108, 137.5, { align: 'center' })
+
+            drawHalfTicket(146, 'COPIA')
+
+            safeSavePDF(doc, `Pase_Hotel_${pacienteNombre}`)
+        } catch (err: any) {
+            console.error('Error exportando Pase de Hotel PDF:', err)
+            alert('Ocurrió un error al generar el PDF del Pase de Hotel: ' + (err?.message || err))
         }
-
-        const pacienteNombre = formData.pase_medico.toUpperCase() || 'SIN ESPECIFICAR'
-        const acompananteNombre = formData.acompanante.toUpperCase() || 'SIN ACOMPAÑANTE / NO REQUIERE'
-        
-        const fechaSalidaLarga = formData.fecha_salida ? new Date(formData.fecha_salida + 'T12:00:00').toLocaleDateString('es-ES', {
-            weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
-        }) : new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
-        
-        doc.setFontSize(16)
-        doc.text("Autorización de Hospedaje en Hotel", 105, 30, { align: 'center' })
-        
-        doc.setFontSize(12)
-        doc.text(`Paciente / Trabajador: ${pacienteNombre}`, 14, 50)
-        doc.text(`Acompañante: ${acompananteNombre}`, 14, 60)
-        doc.text(`Hotel: ${formData.hotel_nombre.toUpperCase()}`, 14, 70)
-        doc.text(`Fecha de Salida: ${fechaSalidaLarga}`, 14, 80)
-        doc.text(`Estatus: ${isWorkerBaja ? 'DADO DE BAJA / SUSPENDIDO' : 'AUTORIZADO'}`, 14, 90)
-        
-        doc.line(70, 130, 140, 130)
-        doc.text("Autorización de RH / Servicios Médicos", 105, 135, { align: 'center' })
-
-        doc.save(`Pase_Hotel_${pacienteNombre}.pdf`)
     }
 
     const handlePrint = (e: React.FormEvent) => {
         e.preventDefault()
-        const printWindow = window.open('', '_blank', 'width=850,height=1100')
-        if (!printWindow) return
 
         const pacienteNombre = formData.pase_medico.toUpperCase() || 'SIN ESPECIFICAR'
         const acompananteNombre = formData.acompanante.toUpperCase() || 'SIN ACOMPAÑANTE / NO REQUIERE'
@@ -124,7 +187,7 @@ export default function PaseHotelPage() {
         const empresaNombre = formData.empresa.toUpperCase()
         const unidadNombre = formData.unidad.toUpperCase()
 
-        printWindow.document.write(`
+        const html = `
             <html>
                 <head>
                     <title>Pase de Hotel - ${pacienteNombre}</title>
@@ -196,11 +259,10 @@ export default function PaseHotelPage() {
                             </div>
                         </div>
                     </div>
-                    <script>window.onload = function() { window.print(); }</script>
                 </body>
             </html>
-        `)
-        printWindow.document.close()
+        `
+        printHtmlDocumentSafely(html)
     }
 
     return (

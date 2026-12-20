@@ -1,4 +1,4 @@
-const CACHE_NAME = 'choferes-bacis-offline-v6';
+const CACHE_NAME = 'choferes-bacis-offline-v7';
 
 const PRECACHE_ASSETS = [
   '/',
@@ -30,7 +30,6 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') {
-    // Si es POST (como sync) y estamos offline, responder gracefully
     if (!navigator.onLine) {
       event.respondWith(
         new Response(JSON.stringify({ success: true, offline: true, message: 'Guardado en cola offline' }), {
@@ -42,21 +41,29 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-While-Revalidate para navegación y recursos estáticos
+  const reqUrl = new URL(event.request.url);
+  // Nunca servir HTML cacheado para manifest.json ni interceptar APIs
+  if (reqUrl.pathname === '/manifest.json' || reqUrl.pathname.startsWith('/api/')) {
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       const fetchPromise = fetch(event.request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const responseClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseClone);
-            });
+          if (networkResponse && networkResponse.status === 200 && !networkResponse.redirected) {
+            const ct = networkResponse.headers.get('content-type') || '';
+            const isJsonPath = reqUrl.pathname.endsWith('.json');
+            if (!isJsonPath || ct.includes('application/json') || ct.includes('manifest')) {
+              const responseClone = networkResponse.clone();
+              caches.open(CACHE_NAME).then((cache) => {
+                cache.put(event.request, responseClone);
+              });
+            }
           }
           return networkResponse;
         })
         .catch(() => {
-          // Si estamos offline y no hay cache exacto de la ruta, devolver la app shell de chofer-app
           if (event.request.mode === 'navigate') {
             return caches.match('/chofer-app') || caches.match('/logistica/choferes') || cachedResponse;
           }
