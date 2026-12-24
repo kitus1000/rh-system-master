@@ -50,6 +50,8 @@ export async function updateSession(request: NextRequest) {
         !request.nextUrl.pathname.startsWith('/api/caseta') &&
         !request.nextUrl.pathname.startsWith('/api/contratistas/solicitar-cuenta') &&
         !request.nextUrl.pathname.startsWith('/api/movimientos/responder-correo') &&
+        !request.nextUrl.pathname.startsWith('/api/viajes-portal/auth') &&
+        !request.nextUrl.pathname.startsWith('/api/viajes-portal/bacita-ia') &&
         !request.nextUrl.pathname.startsWith('/auth')
     ) {
         // no user, redirect to login page (which is now root '/')

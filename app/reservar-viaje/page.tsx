@@ -228,6 +228,20 @@ export default function ReservarViajePortal() {
   }
 
   // Auth actions
+  const parseApiResponse = async (res: Response) => {
+    const contentType = res.headers.get('content-type') || ''
+    if (contentType.includes('application/json')) {
+      return await res.json()
+    }
+    const text = await res.text()
+    if (text.trim().startsWith('<')) {
+      return {
+        error: `El servidor respondió una página HTML (HTTP ${res.status}). Verifica que los cambios estén desplegados y que la ruta sea pública.`,
+      }
+    }
+    return { error: text || `Error HTTP ${res.status}` }
+  }
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
     setAuthLoading(true)
@@ -238,16 +252,16 @@ export default function ReservarViajePortal() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'login', ...loginForm }),
       })
-      const data = await res.json()
-      if (!res.ok) {
+      const data = await parseApiResponse(res)
+      if (!res.ok || data.error) {
         setAuthError(data.error || 'No se pudo iniciar sesión.')
         return
       }
       setUser(data.user)
       localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(data.user))
       localStorage.setItem('rh_viaje_celular', data.user.telefono)
-    } catch {
-      setAuthError('Error de conexión. Intenta nuevamente.')
+    } catch (err: any) {
+      setAuthError(`Error de conexión: ${err?.message || 'intenta nuevamente.'}`)
     } finally {
       setAuthLoading(false)
     }
@@ -264,15 +278,15 @@ export default function ReservarViajePortal() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'register', ...regForm }),
       })
-      const data = await res.json()
-      if (!res.ok) {
+      const data = await parseApiResponse(res)
+      if (!res.ok || data.error) {
         setAuthError(data.error || 'No se pudo crear el perfil.')
         return
       }
       setAuthSuccess(data.message || 'Perfil registrado. Espera autorización del administrador.')
       setRegForm({ nombre_completo: '', departamento: '', telefono: '', email: '', pin: '' })
-    } catch {
-      setAuthError('Error de conexión. Intenta nuevamente.')
+    } catch (err: any) {
+      setAuthError(`Error de conexión: ${err?.message || 'intenta nuevamente.'}`)
     } finally {
       setAuthLoading(false)
     }
