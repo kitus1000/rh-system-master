@@ -11,6 +11,16 @@ const Bacita3DViewer = dynamic(() => import('./Bacita3DViewer'), {
 })
 
 export type BacitaMood = 'idle' | 'hablando' | 'aviso' | 'confirmando'
+type BacitaSizePref = 'sm' | 'md' | 'lg'
+
+const SIZE_PREFS_STORAGE_KEY = 'bacita_size_pref_v1'
+const SIZE_AUTO_STORAGE_KEY = 'bacita_auto_shrink_v1'
+
+const SIZE_STYLES: Record<BacitaSizePref, { w: number; h: number; label: string; short: string }> = {
+  sm: { w: 112, h: 165, label: 'Chico', short: 'S' },
+  md: { w: 185, h: 270, label: 'Normal', short: 'M' },
+  lg: { w: 245, h: 355, label: 'Grande', short: 'L' },
+}
 
 interface BacitaMessage {
   role: 'user' | 'assistant'
@@ -47,10 +57,17 @@ export default function BacitaNpcWidget({
 }: BacitaNpcWidgetProps) {
   const [open, setOpen] = useState(false)
   const [showBubble, setShowBubble] = useState(true)
+  const [showSizeControls, setShowSizeControls] = useState(false)
   const [mood, setMood] = useState<BacitaMood>('idle')
   const [mood3D, setMood3D] = useState<Bacita3DMood>('saludo')
   const [use3D, setUse3D] = useState(true)
   const [modelLoaded, setModelLoaded] = useState(false)
+
+  // User-chosen size + automatic anti-collision shrink
+  const [preferredSize, setPreferredSize] = useState<BacitaSizePref>('lg')
+  const [autoShrink, setAutoShrink] = useState(true)
+  const [isColliding, setIsColliding] = useState(false)
+
   const [bubbleLabel, setBubbleLabel] = useState<'aviso' | 'intro' | 'respuesta' | 'tip'>('intro')
   const [bubbleAsking, setBubbleAsking] = useState(false)
   const [bubbleCta, setBubbleCta] = useState<{ label: string; tab: 'muros' | 'reservar' | 'boletos' | 'privados' } | null>(null)
@@ -72,11 +89,140 @@ export default function BacitaNpcWidget({
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [brokenPoses, setBrokenPoses] = useState<Record<string, boolean>>({})
+
+  const widgetRootRef = useRef<HTMLDivElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const moodTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const handleLoadSuccess = useCallback(() => setModelLoaded(true), [])
   const handleLoadError = useCallback(() => setUse3D(false), [])
+
+  // Load saved size preferences
+  useEffect(() => {
+    try {
+      const savedSize = localStorage.getItem(SIZE_PREFS_STORAGE_KEY) as BacitaSizePref | null
+      if (savedSize === 'sm' || savedSize === 'md' || savedSize === 'lg') {
+        setPreferredSize(savedSize)
+      } else {
+        setPreferredSize(window.innerWidth >= 1024 ? 'lg' : 'md')
+      }
+      const savedAuto = localStorage.getItem(SIZE_AUTO_STORAGE_KEY)
+      if (savedAuto === '0') setAutoShrink(false)
+    } catch {
+      // ignore storage errors
+    }
+  }, [])
+
+  const updatePreferredSize = (s: BacitaSizePref) => {
+    setPreferredSize(s)
+    try {
+      localStorage.setItem(SIZE_PREFS_STORAGE_KEY, s)
+    } catch {}
+  }
+
+  const toggleAutoShrink = () => {
+    setAutoShrink((prev) => {
+      const next = !prev
+      if (!next) setIsColliding(false)
+      try {
+        localStorage.setItem(SIZE_AUTO_STORAGE_KEY, next ? '1' : '0')
+      } catch {}
+      return next
+    })
+  }
+
+  // Smart anti-collision detector: checks if preferred full-size box overlaps text/cards/controls
+  const checkCollision = useCallback(() => {
+    if (!autoShrink || preferredSize === 'sm') {
+      setIsColliding(false)
+      return
+    }
+    if (typeof window === 'undefined' || typeof document === 'undefined') return
+
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const target = SIZE_STYLES[preferredSize]
+
+    // On narrow phones, shrink automatically when screen is tight
+    if (vw < 640 && preferredSize === 'lg') {
+      setIsColliding(true)
+      return
+    }
+
+    const rightPad = vw >= 640 ? 12 : 8
+    const bottomPad = vw >= 640 ? 12 : 8
+    const boxRight = vw - rightPad
+    const boxLeft = Math.max(8, boxRight - target.w)
+    const boxBottom = vh - bottomPad - 24
+    const boxTop = Math.max(8, boxBottom - target.h)
+
+    // Sample points across Bacita's preferred silhouette area
+    const sampleXs = [boxLeft + target.w * 0.25, boxLeft + target.w * 0.5, boxLeft + target.w * 0.78]
+    const sampleYs = [boxTop + target.h * 0.22, boxTop + target.h * 0.52, boxTop + target.h * 0.8]
+
+    let hitContent = false
+    const rootEl = widgetRootRef.current
+
+    for (const sx of sampleXs) {
+      for (const sy of sampleYs) {
+        const els = document.elementsFromPoint(sx, sy)
+        for (const el of els) {
+          if (rootEl && (el === rootEl || rootEl.contains(el))) continue
+          const tag = el.tagName.toLowerCase()
+          if (tag === 'html' || tag === 'body' || tag === 'main') break
+          const isInteractiveOrContent =
+            tag === 'button' ||
+            tag === 'a' ||
+            tag === 'input' ||
+            tag === 'select' ||
+            tag === 'textarea' ||
+            tag === 'article' ||
+            tag === 'table' ||
+            tag === 'td' ||
+            tag === 'th' ||
+            tag === 'p' ||
+            tag === 'h1' ||
+            tag === 'h2' ||
+            tag === 'h3' ||
+            tag === 'h4' ||
+            tag === 'span'
+          if (isInteractiveOrContent) {
+            const textLen = (el.textContent || '').trim().length
+            if (textLen > 0 || tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'button') {
+              hitContent = true
+              break
+            }
+          }
+        }
+        if (hitContent) break
+      }
+      if (hitContent) break
+    }
+
+    setIsColliding(hitContent)
+  }, [autoShrink, preferredSize])
+
+  useEffect(() => {
+    if (!autoShrink) {
+      setIsColliding(false)
+      return
+    }
+    const timer = setTimeout(checkCollision, 300)
+    const interval = setInterval(checkCollision, 1800)
+    window.addEventListener('resize', checkCollision, { passive: true })
+    window.addEventListener('scroll', checkCollision, { passive: true })
+    return () => {
+      clearTimeout(timer)
+      clearInterval(interval)
+      window.removeEventListener('resize', checkCollision)
+      window.removeEventListener('scroll', checkCollision)
+    }
+  }, [autoShrink, checkCollision, open])
+
+  // Compute effective rendered size (shrinks smoothly to 'sm' when colliding with content!)
+  const effectiveSizeKey: BacitaSizePref =
+    autoShrink && isColliding ? 'sm' : preferredSize
+  const effectiveSize = SIZE_STYLES[effectiveSizeKey]
 
   const poses = { ...DEFAULT_POSES, ...(availablePoses || {}) }
   const currentImgSrc = brokenPoses[mood] ? poses.idle : poses[mood] || poses.idle
@@ -89,7 +235,6 @@ export default function BacitaNpcWidget({
     }, durationMs)
   }
 
-  // Greet warmly on mount, then settle into relaxed idle
   useEffect(() => {
     triggerTemporary3DMood('saludo', 4200)
     return () => {
@@ -97,7 +242,6 @@ export default function BacitaNpcWidget({
     }
   }, [])
 
-  // Fetch compact AI departure summary on mount without blocking UI
   useEffect(() => {
     let active = true
     const loadSummary = async () => {
@@ -122,7 +266,7 @@ export default function BacitaNpcWidget({
           if (data.mood) setMood(data.mood)
         }
       } catch {
-        // Keep friendly default message
+        // Keep friendly default
       }
     }
     loadSummary()
@@ -131,7 +275,6 @@ export default function BacitaNpcWidget({
     }
   }, [user.id_usuario, user.nombre_completo, user.tipo_acceso])
 
-  // Build rotating ambient announcements / tips (like a living NPC)
   const buildAmbientFeed = useCallback(() => {
     const firstName = user.nombre_completo.split(' ')[0]
     const items: Array<{
@@ -302,13 +445,15 @@ export default function BacitaNpcWidget({
   }
 
   return (
-    <div className="fixed bottom-2 right-2 sm:bottom-3 sm:right-3 z-40 flex items-end gap-1 sm:gap-2 pointer-events-none">
-      {/* LEFT SIDE: Either the open compact chat OR the floating speech bubble */}
+    <div
+      ref={widgetRootRef}
+      className="fixed bottom-2 right-2 sm:bottom-3 sm:right-3 z-40 flex items-end gap-1 sm:gap-2 pointer-events-none"
+    >
+      {/* LEFT SIDE: Open compact chat OR floating speech bubble */}
       {open ? (
         <div
-          className={`pointer-events-auto mb-4 w-[260px] sm:w-[330px] max-h-[390px] flex flex-col rounded-3xl rounded-br-md border shadow-2xl overflow-hidden backdrop-blur-md animate-in fade-in slide-in-from-right-3 duration-200 ${theme.panelBg} ${theme.border}`}
+          className={`pointer-events-auto mb-6 w-[255px] sm:w-[330px] max-h-[400px] flex flex-col rounded-3xl rounded-br-md border shadow-2xl overflow-hidden backdrop-blur-md animate-in fade-in slide-in-from-right-3 duration-200 ${theme.panelBg} ${theme.border}`}
         >
-          {/* Clean minimalist chat header (Bacita stands FREE right beside it!) */}
           <div className={`px-3.5 py-2 border-b flex items-center justify-between gap-2 ${theme.headerBg} ${theme.border}`}>
             <div className="flex items-center gap-2 min-w-0">
               <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
@@ -326,7 +471,6 @@ export default function BacitaNpcWidget({
             </button>
           </div>
 
-          {/* Messages */}
           <div className="flex-1 overflow-y-auto p-3 space-y-2 max-h-[210px]">
             {messages.map((m, idx) => (
               <div key={idx} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
@@ -349,7 +493,6 @@ export default function BacitaNpcWidget({
             <div ref={endRef} />
           </div>
 
-          {/* Quick prompts + pose pills */}
           <div className={`px-3 pt-2 pb-1 space-y-1.5 border-t ${theme.border}`}>
             <div className="flex flex-wrap gap-1">
               {['¿Qué salidas hay?', '¿Hay lugares libres?', '¿Mi boleto?'].map((q) => (
@@ -365,33 +508,34 @@ export default function BacitaNpcWidget({
               ))}
             </div>
             {use3D && (
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    { id: 'saludo', label: 'Saludar' },
-                    { id: 'idle', label: 'Espera' },
-                    { id: 'pensando', label: 'Pensar' },
-                    { id: 'hablando', label: 'Hablar' },
-                  ] as const
-                ).map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setMood3D(p.id)}
-                    className={`text-[9px] font-bold px-2 py-0.5 rounded-full transition-all ${
-                      mood3D === p.id
-                        ? 'bg-red-600 text-white'
-                        : `${theme.muted} hover:opacity-90 border ${theme.border}`
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                ))}
+              <div className="flex items-center justify-between gap-1 flex-wrap">
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: 'saludo', label: 'Saludar' },
+                      { id: 'idle', label: 'Espera' },
+                      { id: 'pensando', label: 'Pensar' },
+                      { id: 'hablando', label: 'Hablar' },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setMood3D(p.id)}
+                      className={`text-[9px] font-bold px-2 py-0.5 rounded-full transition-all ${
+                        mood3D === p.id
+                          ? 'bg-red-600 text-white'
+                          : `${theme.muted} hover:opacity-90 border ${theme.border}`
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>
 
-          {/* Input */}
           <form
             onSubmit={(e) => {
               e.preventDefault()
@@ -419,7 +563,7 @@ export default function BacitaNpcWidget({
       ) : (
         showBubble && (
           <div
-            className={`pointer-events-auto mb-12 sm:mb-16 w-[225px] sm:w-[270px] rounded-2xl rounded-br-sm border px-3 py-2.5 shadow-2xl backdrop-blur-md transition-all relative animate-in fade-in slide-in-from-right-2 duration-300 ${theme.panelBg} ${theme.border}`}
+            className={`pointer-events-auto mb-14 sm:mb-20 w-[225px] sm:w-[270px] rounded-2xl rounded-br-sm border px-3 py-2.5 shadow-2xl backdrop-blur-md transition-all relative animate-in fade-in slide-in-from-right-2 duration-300 ${theme.panelBg} ${theme.border}`}
           >
             <button
               type="button"
@@ -502,52 +646,104 @@ export default function BacitaNpcWidget({
         )
       )}
 
-      {/* RIGHT SIDE: ALWAYS FREE-STANDING FULL-BODY 3D NPC (NO BOX, NO FRAME!) */}
-      <button
-        type="button"
-        onClick={() => {
-          setOpen((prev) => !prev)
-          setShowBubble(true)
-          triggerTemporary3DMood('saludo', 3200)
-        }}
-        className="pointer-events-auto group relative flex flex-col items-center hover:scale-[1.02] transition-transform focus:outline-none shrink-0"
-        title="Hablar con Bacita"
+      {/* RIGHT SIDE: FREE-STANDING FULL-BODY NPC WITH SMART AUTO-SHRINK & S/M/L SIZE */}
+      <div
+        className="pointer-events-auto flex flex-col items-center shrink-0 relative"
+        onMouseEnter={() => setShowSizeControls(true)}
+        onMouseLeave={() => setShowSizeControls(false)}
       >
-        {use3D ? (
-          <div className="w-[125px] h-[185px] sm:w-[160px] sm:h-[235px] relative">
-            {!modelLoaded && (
-              <div className="w-16 h-16 rounded-full bg-white border-[3px] border-red-600 shadow-xl overflow-hidden absolute bottom-4 right-4">
-                <img
-                  src={currentImgSrc}
-                  alt="Bacita"
-                  className="w-full h-full object-cover object-top"
+        <button
+          type="button"
+          onClick={() => {
+            setOpen((prev) => !prev)
+            setShowBubble(true)
+            triggerTemporary3DMood('saludo', 3200)
+          }}
+          className="group relative flex flex-col items-center focus:outline-none"
+          title={
+            autoShrink && isColliding
+              ? 'Bacita (reducida automáticamente para no tapar texto)'
+              : 'Hablar con Bacita'
+          }
+        >
+          {use3D ? (
+            <div
+              style={{ width: effectiveSize.w, height: effectiveSize.h }}
+              className="relative transition-[width,height] duration-300 ease-out"
+            >
+              {!modelLoaded && (
+                <div className="w-16 h-16 rounded-full bg-white border-[3px] border-red-600 shadow-xl overflow-hidden absolute bottom-4 right-4">
+                  <img
+                    src={currentImgSrc}
+                    alt="Bacita"
+                    className="w-full h-full object-cover object-top"
+                  />
+                </div>
+              )}
+              <div className={`w-full h-full ${modelLoaded ? 'opacity-100' : 'opacity-0'} transition-opacity duration-500`}>
+                <Bacita3DViewer
+                  mood={mood3D}
+                  onLoadSuccess={handleLoadSuccess}
+                  onLoadError={handleLoadError}
                 />
               </div>
-            )}
-            <div className={`w-full h-full ${modelLoaded ? 'opacity-100' : 'opacity-0'} transition-opacity duration-500`}>
-              <Bacita3DViewer
-                mood={mood3D}
-                onLoadSuccess={handleLoadSuccess}
-                onLoadError={handleLoadError}
+            </div>
+          ) : (
+            <div className="w-16 h-16 sm:w-[76px] sm:h-[76px] rounded-full bg-white border-[3px] border-red-600 shadow-2xl overflow-hidden">
+              <img
+                src={currentImgSrc}
+                alt="Bacita - Asistente Grupo Bacis"
+                onError={() => setBrokenPoses((p) => ({ ...p, [mood]: true }))}
+                className="w-full h-full object-cover object-top"
               />
             </div>
-          </div>
-        ) : (
-          <div className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-full bg-white border-[3px] border-red-600 shadow-2xl overflow-hidden">
-            <img
-              src={currentImgSrc}
-              alt="Bacita - Asistente Grupo Bacis"
-              onError={() => setBrokenPoses((p) => ({ ...p, [mood]: true }))}
-              className="w-full h-full object-cover object-top"
-            />
-          </div>
-        )}
+          )}
+        </button>
 
-        <span className="-mt-3 px-3 py-0.5 rounded-full bg-red-600/95 text-white text-[9px] font-black tracking-wide shadow-lg whitespace-nowrap flex items-center gap-1 relative z-10">
-          {showBubble || open ? <MessageCircle className="w-2.5 h-2.5" /> : <ChevronUp className="w-2.5 h-2.5" />}
-          Bacita
-        </span>
-      </button>
+        {/* Clean name pill + compact S / M / L + Auto toggle (appears cleanly on hover or open) */}
+        <div className="-mt-3 flex items-center gap-1 relative z-10">
+          <button
+            type="button"
+            onClick={() => {
+              setOpen((prev) => !prev)
+              setShowBubble(true)
+              triggerTemporary3DMood('saludo', 3200)
+            }}
+            className="px-3 py-0.5 rounded-full bg-red-600/95 text-white text-[9px] font-black tracking-wide shadow-lg whitespace-nowrap flex items-center gap-1"
+          >
+            {showBubble || open ? <MessageCircle className="w-2.5 h-2.5" /> : <ChevronUp className="w-2.5 h-2.5" />}
+            Bacita
+          </button>
+
+          {(showSizeControls || open) && use3D && (
+            <div className={`flex items-center gap-0.5 px-1 py-0.5 rounded-full border shadow-lg backdrop-blur-md ${theme.panelBg} ${theme.border}`}>
+              {(['sm', 'md', 'lg'] as BacitaSizePref[]).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => updatePreferredSize(s)}
+                  title={`Tamaño ${SIZE_STYLES[s].label}`}
+                  className={`w-4 h-4 rounded-full text-[8px] font-black transition-all ${
+                    preferredSize === s ? 'bg-red-600 text-white' : `${theme.muted} hover:opacity-100`
+                  }`}
+                >
+                  {SIZE_STYLES[s].short}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={toggleAutoShrink}
+                title={autoShrink ? 'Auto-ajuste activo (se achica si tapa texto)' : 'Auto-ajuste desactivado'}
+                className={`px-1.5 h-4 rounded-full text-[8px] font-black transition-all ${
+                  autoShrink ? 'bg-emerald-600 text-white' : `${theme.muted} opacity-70`
+                }`}
+              >
+                Auto
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   )
 }
