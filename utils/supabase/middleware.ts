@@ -39,6 +39,7 @@ export async function updateSession(request: NextRequest) {
         !user &&
         request.nextUrl.pathname !== '/' &&
         request.nextUrl.pathname !== '/reservar-viaje' &&
+        !request.nextUrl.pathname.startsWith('/bacita') &&
         !request.nextUrl.pathname.startsWith('/registro-locker') &&
         !request.nextUrl.pathname.startsWith('/caseta-qr') &&
         !request.nextUrl.pathname.startsWith('/medico-app') &&

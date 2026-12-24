@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import dynamic from 'next/dynamic'
 import { Send, X, Minimize2, Sparkles, MessageCircle, ChevronUp } from 'lucide-react'
 import { TemaChatConfig, ViajeUsuarioPublico } from '@/utils/viajesPortal'
@@ -60,6 +60,9 @@ export default function BacitaNpcWidget({
   const [brokenPoses, setBrokenPoses] = useState<Record<string, boolean>>({})
   const endRef = useRef<HTMLDivElement>(null)
   const moodTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const handleLoadSuccess = useCallback(() => setModelLoaded(true), [])
+  const handleLoadError = useCallback(() => setUse3D(false), [])
 
   const poses = { ...DEFAULT_POSES, ...(availablePoses || {}) }
   const currentImgSrc = brokenPoses[mood] ? poses.idle : poses[mood] || poses.idle
@@ -176,8 +179,8 @@ export default function BacitaNpcWidget({
                   <Bacita3DViewer
                     mood={mood3D}
                     closeup
-                    onLoadSuccess={() => setModelLoaded(true)}
-                    onLoadError={() => setUse3D(false)}
+                    onLoadSuccess={handleLoadSuccess}
+                    onLoadError={handleLoadError}
                   />
                 ) : (
                   <img
@@ -364,8 +367,8 @@ export default function BacitaNpcWidget({
                 <div className={`w-full h-full ${modelLoaded ? 'opacity-100' : 'opacity-0'} transition-opacity duration-500`}>
                   <Bacita3DViewer
                     mood={mood3D}
-                    onLoadSuccess={() => setModelLoaded(true)}
-                    onLoadError={() => setUse3D(false)}
+                    onLoadSuccess={handleLoadSuccess}
+                    onLoadError={handleLoadError}
                   />
                 </div>
               </div>

@@ -49,10 +49,17 @@ export default function Bacita3DViewer({
   const containerRef = useRef<HTMLDivElement>(null)
   const moodRef = useRef<Bacita3DMood>(mood)
   const pointerRef = useRef({ x: 0, y: 0 })
+  const onLoadSuccessRef = useRef(onLoadSuccess)
+  const onLoadErrorRef = useRef(onLoadError)
 
   useEffect(() => {
     moodRef.current = mood
   }, [mood])
+
+  useEffect(() => {
+    onLoadSuccessRef.current = onLoadSuccess
+    onLoadErrorRef.current = onLoadError
+  }, [onLoadSuccess, onLoadError])
 
   useEffect(() => {
     const container = containerRef.current
@@ -70,7 +77,7 @@ export default function Bacita3DViewer({
         powerPreference: 'high-performance',
       })
     } catch {
-      onLoadError?.()
+      onLoadErrorRef.current?.()
       return
     }
 
@@ -83,6 +90,9 @@ export default function Bacita3DViewer({
     const width = Math.max(container.clientWidth, 120)
     const height = Math.max(container.clientHeight, 120)
     renderer.setSize(width, height)
+    renderer.domElement.style.width = '100%'
+    renderer.domElement.style.height = '100%'
+    renderer.domElement.style.display = 'block'
     container.innerHTML = ''
     container.appendChild(renderer.domElement)
 
@@ -230,12 +240,12 @@ export default function Bacita3DViewer({
           }
         }
 
-        onLoadSuccess?.()
+        onLoadSuccessRef.current?.()
       },
       undefined,
       (err: any) => {
         console.warn('Error loading Bacita 3D GLB:', err)
-        if (!disposed) onLoadError?.()
+        if (!disposed) onLoadErrorRef.current?.()
       }
     )
 
@@ -396,7 +406,7 @@ export default function Bacita3DViewer({
       pmrem?.dispose?.()
       renderer?.dispose?.()
     }
-  }, [closeup, onLoadError, onLoadSuccess])
+  }, [closeup])
 
   return (
     <div
