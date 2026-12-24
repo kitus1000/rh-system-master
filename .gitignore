@@ -40,4 +40,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-.vercel
+# Modelos 3D crudos pesados (evitar límite 100 MB de GitHub)
+public/bacita/3d-ref/*.glb
+public/bacita/3d-ref/*.fbx
