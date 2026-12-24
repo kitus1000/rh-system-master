@@ -13,6 +13,7 @@ import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import PasesMedicosTab from './PasesMedicosTab'
 import SobrecupoModal from './SobrecupoModal'
+import MurosYUsuariosTab from './MurosYUsuariosTab'
 
 interface Viaje {
     id_viaje: string
@@ -48,8 +49,8 @@ export default function TransporteDashboard() {
     const [loading, setLoading] = useState(true)
     const [logoBase64, setLogoBase64] = useState<string | null>(null)
     
-    // Tab switching: 'viajes' | 'solicitudes' | 'pases'
-    const [adminTab, setAdminTab] = useState<'viajes' | 'solicitudes' | 'pases'>('viajes')
+    // Tab switching: 'viajes' | 'solicitudes' | 'pases' | 'muros'
+    const [adminTab, setAdminTab] = useState<'viajes' | 'solicitudes' | 'pases' | 'muros'>('viajes')
     const [pasesMedicos, setPasesMedicos] = useState<any[]>([])
     const [loadingPases, setLoadingPases] = useState(false)
 
@@ -863,6 +864,16 @@ Te recordamos amablemente que por tu seguridad, los únicos vehículos autorizad
                     <Hospital className="w-4 h-4 text-emerald-600" />
                     <span>Pases Médicos ({pasesMedicos.length})</span>
                 </button>
+                <button
+                    onClick={() => setAdminTab('muros')}
+                    className={`py-2 px-4 text-sm font-black border-b-2 transition-all uppercase tracking-wider whitespace-nowrap flex items-center gap-2
+                        ${adminTab === 'muros'
+                            ? 'border-red-600 text-red-600'
+                            : 'border-transparent text-zinc-500 hover:text-black'}`}
+                >
+                    <Users className="w-4 h-4 text-red-600" />
+                    <span>Muros, Usuarios y Avionetas</span>
+                </button>
             </div>
 
             {showForm && (
@@ -1511,6 +1522,14 @@ Te recordamos amablemente que por tu seguridad, los únicos vehículos autorizad
                             empleados={empleados}
                             loading={loadingPases}
                             onRefresh={fetchPasesMedicos}
+                        />
+                    )}
+
+                    {/* TAB MUROS, USUARIOS Y AVIONETAS */}
+                    {adminTab === 'muros' && (
+                        <MurosYUsuariosTab
+                            viajes={viajes}
+                            solicitudes={solicitudes}
                         />
                     )}
                 </>

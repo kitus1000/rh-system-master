@@ -1,996 +1,1548 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import dynamic from 'next/dynamic'
 import { supabase } from '@/utils/supabase/client'
-import { 
-    Search, Mail, Phone, ShieldAlert, CheckCircle, Calendar, 
-    Clock, Bus, Plane, Car, Lock, Cpu, ChevronRight, 
-    Printer, X, LogOut, MapPin, User, Users, RefreshCw, AlertCircle, AlertTriangle,
-    ArrowRight, Armchair, HelpCircle, HardHat, FileText, Check, ArrowLeft, Truck
+import BacitaNpcWidget from '@/components/viajes/BacitaNpcWidget'
+import {
+  MuroTipo,
+  TEMAS_CHAT,
+  TemaChatId,
+  ViajeUsuarioPublico,
+  formatFechaCorta,
+  formatHoraCorta,
+  muroFromVehiculo,
+  normalizePhone,
+} from '@/utils/viajesPortal'
+import {
+  Bus,
+  Plane,
+  Car,
+  Calendar,
+  Clock,
+  MessageSquare,
+  Send,
+  Ticket,
+  Palette,
+  LogOut,
+  Pin,
+  CheckCircle2,
+  XCircle,
+  Lock,
+  UserPlus,
+  LogIn,
+  Bell,
+  Printer,
+  Truck,
+  ArrowLeft,
+  ArrowRight,
+  Search,
+  Sparkles,
+  FileText,
+  Armchair,
+  ShieldCheck,
+  X,
 } from 'lucide-react'
-import Link from 'next/link'
 
 const ChoferSalidasDurangoWidget = dynamic(
-    () => import('@/app/(dashboard)/logistica/choferes/ChoferSalidasDurangoWidget'),
-    {
-        ssr: false,
-        loading: () => <div className="p-8 text-center text-xs text-amber-400 font-bold">Cargando panel de choferes Durango-Bacis...</div>,
-    }
+  () => import('@/app/(dashboard)/logistica/choferes/ChoferSalidasDurangoWidget'),
+  {
+    ssr: false,
+    loading: () => <div className="p-8 text-center text-xs text-amber-400 font-bold">Cargando panel de choferes Durango-Bacis...</div>,
+  }
 )
 
-export default function ReservarViajePublico() {
-    // Mode: 'menu' | 'request' | 'query' | 'pass' | 'own_travel' | 'driver_salida'
-    const [mode, setMode] = useState<'menu' | 'request' | 'query' | 'pass' | 'own_travel' | 'driver_salida'>('menu')
-    const [savedPhone, setSavedPhone] = useState(false)
-    const [loading, setLoading] = useState(false)
-    const [errorMsg, setErrorMsg] = useState('')
-    const [successMsg, setSuccessMsg] = useState('')
+const STORAGE_USER_KEY = 'bacis_viajes_user_v1'
 
-    // Request Form State
-    const [requestForm, setRequestForm] = useState({
-        nombre_completo: '',
-        departamento: '',
-        celular_whatsapp: '',
-        tipo_vehiculo: 'Autobús',
-        fecha_sugerida: new Date().toISOString().split('T')[0]
-    })
-    const [requestFolio, setRequestFolio] = useState('')
+export default function ReservarViajePortal() {
+  // Auth / Session
+  const [user, setUser] = useState<ViajeUsuarioPublico | null>(null)
+  const [authView, setAuthView] = useState<'login' | 'register' | 'driver' | 'quick_folio'>('login')
+  const [authLoading, setAuthLoading] = useState(false)
+  const [authError, setAuthError] = useState('')
+  const [authSuccess, setAuthSuccess] = useState('')
 
-    // Query Form State
-    const [queryForm, setQueryForm] = useState({
-        celular_whatsapp: '',
-        clave_confirmacion: ''
-    })
+  // Login / Register forms
+  const [loginForm, setLoginForm] = useState({ telefono: '', pin: '' })
+  const [regForm, setRegForm] = useState({
+    nombre_completo: '',
+    departamento: '',
+    telefono: '',
+    email: '',
+    pin: '',
+  })
 
-    // Own Travel Form State
-    const [ownTravelForm, setOwnTravelForm] = useState({
-        nombre_completo: '',
-        departamento: '',
-        celular_whatsapp: '',
-        fecha_viaje: new Date().toISOString().split('T')[0],
-        observaciones: ''
-    })
+  // Main navigation
+  const [mainTab, setMainTab] = useState<'muros' | 'reservar' | 'boletos' | 'privados'>('muros')
+  const [muroActivo, setMuroActivo] = useState<MuroTipo>('Autobús')
+  const [showThemePicker, setShowThemePicker] = useState(false)
 
-    // Boarding Pass Data
-    const [passData, setPassData] = useState<any>(null)
-    const [dateAvailability, setDateAvailability] = useState<{ checked: boolean; available: boolean; message: string } | null>(null)
+  // Live portal data
+  const [viajes, setViajes] = useState<any[]>([])
+  const [ocupadosMap, setOcupadosMap] = useState<Record<string, number>>({})
+  const [posts, setPosts] = useState<any[]>([])
+  const [chats, setChats] = useState<any[]>([])
+  const [accesosEspeciales, setAccesosEspeciales] = useState<any[]>([])
+  const [invitaciones, setInvitaciones] = useState<any[]>([])
+  const [misSolicitudes, setMisSolicitudes] = useState<any[]>([])
 
-    useEffect(() => {
-        const phone = localStorage.getItem('rh_viaje_celular')
-        if (phone) {
-            setRequestForm(prev => ({ ...prev, celular_whatsapp: phone }))
-            setQueryForm(prev => ({ ...prev, celular_whatsapp: phone }))
-            setOwnTravelForm(prev => ({ ...prev, celular_whatsapp: phone }))
-            setSavedPhone(true)
-        }
-    }, [])
+  // Active temporary chat modal/drawer
+  const [activeChat, setActiveChat] = useState<any | null>(null)
+  const [chatMsgs, setChatMsgs] = useState<any[]>([])
+  const [newChatMsg, setNewChatMsg] = useState('')
+  const chatEndRef = useRef<HTMLDivElement>(null)
 
-    useEffect(() => {
-        if (mode !== 'request' || !requestForm.fecha_sugerida || !requestForm.tipo_vehiculo) {
-            setDateAvailability(null)
-            return
-        }
+  // Private invitation thread
+  const [activeInvite, setActiveInvite] = useState<any | null>(null)
+  const [inviteMsgs, setInviteMsgs] = useState<any[]>([])
+  const [newInviteMsg, setNewInviteMsg] = useState('')
 
-        let isMounted = true
-        const checkAvailability = async () => {
-            try {
-                const { data, error } = await supabase
-                    .from('transporte_personal_viajes')
-                    .select('id_viaje, tipo_vehiculo, nombre_ruta, fecha, estado')
-                    .eq('fecha', requestForm.fecha_sugerida)
-                    .neq('estado', 'Cancelado')
+  // Reservation / Own travel forms
+  const [reserveSubMode, setReserveSubMode] = useState<'solicitud' | 'cuenta_propia'>('solicitud')
+  const [reqTipo, setReqTipo] = useState<MuroTipo>('Autobús')
+  const [reqFecha, setReqFecha] = useState(new Date().toISOString().split('T')[0])
+  const [reqNota, setReqNota] = useState('')
+  const [reqStatus, setReqStatus] = useState<{ ok?: boolean; msg: string } | null>(null)
+  const [reqSaving, setReqSaving] = useState(false)
 
-                if (!isMounted) return
+  // Quick pass query (for non-logged or manual folio check)
+  const [quickQuery, setQuickQuery] = useState({ telefono: '', clave: '' })
+  const [passToPrint, setPassToPrint] = useState<any | null>(null)
 
-                if (error || !data) {
-                    setDateAvailability(null)
-                    return
-                }
+  const theme: (typeof TEMAS_CHAT)[TemaChatId] =
+    TEMAS_CHAT[(user?.tema_chat as TemaChatId) || 'bacis-oscuro'] || TEMAS_CHAT['bacis-oscuro']
 
-                const matchingTrips = data.filter(t => (t.tipo_vehiculo || '').toLowerCase() === requestForm.tipo_vehiculo.toLowerCase())
-                const dateParts = requestForm.fecha_sugerida.split('-')
-                const formattedDate = `${dateParts[2]}/${dateParts[1]}/${dateParts[0]}`
+  // Restore saved session on mount & revalidate with backend
+  useEffect(() => {
+    const raw = localStorage.getItem(STORAGE_USER_KEY)
+    if (!raw) return
+    try {
+      const saved = JSON.parse(raw) as ViajeUsuarioPublico
+      if (!saved?.id_usuario) return
+      fetch('/api/viajes-portal/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'refresh', id_usuario: saved.id_usuario }),
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          if (data?.ok && data.user) {
+            setUser(data.user)
+            localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(data.user))
+          } else {
+            localStorage.removeItem(STORAGE_USER_KEY)
+          }
+        })
+        .catch(() => setUser(saved))
+    } catch {
+      localStorage.removeItem(STORAGE_USER_KEY)
+    }
+  }, [])
 
-                if (data.length === 0) {
-                    setDateAvailability({
-                        checked: true,
-                        available: false,
-                        message: requestForm.tipo_vehiculo === 'Avioneta'
-                            ? `⚠️ No hay vuelos de avioneta ni viajes programados para el ${formattedDate}.`
-                            : `⚠️ No hay viajes de ${requestForm.tipo_vehiculo} programados para el ${formattedDate}.`
-                    })
-                } else if (matchingTrips.length === 0) {
-                    setDateAvailability({
-                        checked: true,
-                        available: false,
-                        message: requestForm.tipo_vehiculo === 'Avioneta'
-                            ? `⚠️ No hay vuelos de avioneta programados para el ${formattedDate} (existen otros transportes terrestres ese día).`
-                            : `⚠️ No hay viajes de ${requestForm.tipo_vehiculo} programados para el ${formattedDate}.`
-                    })
-                } else {
-                    const tripNames = matchingTrips.map(t => t.nombre_ruta).join(', ')
-                    setDateAvailability({
-                        checked: true,
-                        available: true,
-                        message: `🟢 ${matchingTrips.length} viaje(s) de ${requestForm.tipo_vehiculo} programado(s) para esta fecha (${tripNames}).`
-                    })
-                }
-            } catch (e) {
-                if (isMounted) setDateAvailability(null)
-            }
-        }
+  const loadPortalData = async (currentUser: ViajeUsuarioPublico) => {
+    const today = new Date().toISOString().split('T')[0]
+    const [vRes, aRes, pRes, cRes, accRes, invRes, sRes] = await Promise.all([
+      supabase
+        .from('transporte_personal_viajes')
+        .select('*')
+        .gte('fecha', today)
+        .neq('estado', 'Cancelado')
+        .order('fecha', { ascending: true })
+        .order('hora', { ascending: true }),
+      supabase.from('transporte_personal_asientos').select('id_viaje'),
+      supabase.from('viajes_muro_publicaciones').select('*').order('fijado', { ascending: false }).order('creado_el', { ascending: false }),
+      supabase.from('viajes_chats_temporales').select('*').order('creado_el', { ascending: false }),
+      supabase.from('viajes_accesos_especiales').select('*').eq('id_usuario', currentUser.id_usuario).eq('estatus', 'Activo'),
+      supabase.from('viajes_invitaciones_privadas').select('*').eq('id_usuario', currentUser.id_usuario).order('creado_el', { ascending: false }),
+      supabase
+        .from('transporte_personal_solicitudes')
+        .select('*, viajes:transporte_personal_viajes(id_viaje, nombre_ruta, fecha, hora, tipo_vehiculo)')
+        .eq('celular_whatsapp', currentUser.telefono)
+        .order('creado_el', { ascending: false }),
+    ])
 
-        const timer = setTimeout(checkAvailability, 300)
-        return () => {
-            isMounted = false
-            clearTimeout(timer)
-        }
-    }, [requestForm.fecha_sugerida, requestForm.tipo_vehiculo, mode])
-
-    const handlePhoneChange = (value: string, formSetter: any) => {
-        formSetter((prev: any) => ({ ...prev, celular_whatsapp: value }))
-        localStorage.setItem('rh_viaje_celular', value)
-        setSavedPhone(true)
+    const occ: Record<string, number> = {}
+    for (const row of aRes.data || []) {
+      occ[row.id_viaje] = (occ[row.id_viaje] || 0) + 1
     }
 
-    const clearSavedPhone = (formSetter: any) => {
-        localStorage.removeItem('rh_viaje_celular')
-        formSetter((prev: any) => ({ ...prev, celular_whatsapp: '' }))
-        setSavedPhone(false)
+    setViajes(vRes.data || [])
+    setOcupadosMap(occ)
+    setPosts(pRes.data || [])
+    setChats(cRes.data || [])
+    setAccesosEspeciales(accRes.data || [])
+    setInvitaciones(invRes.data || [])
+    setMisSolicitudes(sRes.data || [])
+  }
+
+  useEffect(() => {
+    if (!user) return
+    loadPortalData(user)
+
+    const channel = supabase
+      .channel(`viajes-portal-${user.id_usuario}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'viajes_muro_publicaciones' }, () => loadPortalData(user))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'viajes_chats_temporales' }, () => loadPortalData(user))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'viajes_accesos_especiales' }, () => loadPortalData(user))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'viajes_invitaciones_privadas' }, () => loadPortalData(user))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'transporte_personal_viajes' }, () => loadPortalData(user))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'transporte_personal_solicitudes' }, () => loadPortalData(user))
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'viajes_chat_mensajes' }, (payload) => {
+        if (activeChat && payload.new.id_chat === activeChat.id_chat) {
+          fetchChatMsgs(activeChat.id_chat)
+        }
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'viajes_invitaciones_mensajes' }, (payload) => {
+        if (activeInvite && payload.new.id_invitacion === activeInvite.id_invitacion) {
+          fetchInviteMsgs(activeInvite.id_invitacion)
+        }
+      })
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id_usuario, activeChat?.id_chat, activeInvite?.id_invitacion])
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [chatMsgs])
+
+  const fetchChatMsgs = async (idChat: string) => {
+    const { data } = await supabase
+      .from('viajes_chat_mensajes')
+      .select('*')
+      .eq('id_chat', idChat)
+      .order('creado_el', { ascending: true })
+    setChatMsgs(data || [])
+  }
+
+  const fetchInviteMsgs = async (idInv: string) => {
+    const { data } = await supabase
+      .from('viajes_invitaciones_mensajes')
+      .select('*')
+      .eq('id_invitacion', idInv)
+      .order('creado_el', { ascending: true })
+    setInviteMsgs(data || [])
+  }
+
+  // Auth actions
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setAuthLoading(true)
+    setAuthError('')
+    try {
+      const res = await fetch('/api/viajes-portal/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'login', ...loginForm }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setAuthError(data.error || 'No se pudo iniciar sesión.')
+        return
+      }
+      setUser(data.user)
+      localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(data.user))
+      localStorage.setItem('rh_viaje_celular', data.user.telefono)
+    } catch {
+      setAuthError('Error de conexión. Intenta nuevamente.')
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setAuthLoading(true)
+    setAuthError('')
+    setAuthSuccess('')
+    try {
+      const res = await fetch('/api/viajes-portal/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'register', ...regForm }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setAuthError(data.error || 'No se pudo crear el perfil.')
+        return
+      }
+      setAuthSuccess(data.message || 'Perfil registrado. Espera autorización del administrador.')
+      setRegForm({ nombre_completo: '', departamento: '', telefono: '', email: '', pin: '' })
+    } catch {
+      setAuthError('Error de conexión. Intenta nuevamente.')
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
+  const handleLogout = () => {
+    localStorage.removeItem(STORAGE_USER_KEY)
+    setUser(null)
+    setActiveChat(null)
+    setActiveInvite(null)
+    setPassToPrint(null)
+  }
+
+  const handleChangeTheme = async (temaId: TemaChatId) => {
+    if (!user) return
+    const updated = { ...user, tema_chat: temaId }
+    setUser(updated)
+    localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(updated))
+    setShowThemePicker(false)
+    await fetch('/api/viajes-portal/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'update_theme', id_usuario: user.id_usuario, tema_chat: temaId }),
+    }).catch(() => {})
+  }
+
+  // Send message inside temporary trip chat
+  const handleSendChatMessage = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!user || !activeChat || !newChatMsg.trim()) return
+    const { error } = await supabase.from('viajes_chat_mensajes').insert([
+      {
+        id_chat: activeChat.id_chat,
+        autor_id: user.id_usuario,
+        autor_nombre: `${user.nombre_completo} (${user.departamento})`,
+        es_admin: false,
+        mensaje: newChatMsg.trim(),
+      },
+    ])
+    if (!error) {
+      setNewChatMsg('')
+      fetchChatMsgs(activeChat.id_chat)
+    }
+  }
+
+  // Respond to private avioneta invitation
+  const handleRespondInvite = async (inv: any, decision: 'Aceptada' | 'Rechazada') => {
+    if (!user) return
+    await supabase
+      .from('viajes_invitaciones_privadas')
+      .update({ estatus: decision, respondido_el: new Date().toISOString() })
+      .eq('id_invitacion', inv.id_invitacion)
+
+    await supabase.from('viajes_invitaciones_mensajes').insert([
+      {
+        id_invitacion: inv.id_invitacion,
+        autor_nombre: user.nombre_completo,
+        es_admin: false,
+        mensaje:
+          decision === 'Aceptada'
+            ? '✅ SÍ tomo el lugar en la avioneta. ¡Gracias!'
+            : '❌ Por esta ocasión no puedo tomar el lugar. ¡Gracias por avisar!',
+      },
+    ])
+
+    if (decision === 'Aceptada' && inv.id_viaje) {
+      // Ensure 1-trip special access is active
+      await supabase.from('viajes_accesos_especiales').upsert(
+        [
+          {
+            id_usuario: user.id_usuario,
+            id_viaje: inv.id_viaje,
+            otorgado_por: 'Confirmación de invitación',
+            nota: 'Aceptó lugar temporal en avioneta',
+            estatus: 'Activo',
+          },
+        ],
+        { onConflict: 'id_usuario,id_viaje' }
+      )
     }
 
-    const handleCreateRequest = async (e: React.FormEvent) => {
-        e.preventDefault()
-        if (!requestForm.nombre_completo.trim() || !requestForm.departamento.trim() || !requestForm.celular_whatsapp.trim()) {
-            setErrorMsg('Por favor llena todos los campos obligatorios.')
-            return
-        }
-
-        setLoading(true)
-        setErrorMsg('')
-        setSuccessMsg('')
-
-        try {
-            // Re-verify if a scheduled trip exists for this date & vehicle type
-            const { data: scheduledTrips, error: checkError } = await supabase
-                .from('transporte_personal_viajes')
-                .select('id_viaje, tipo_vehiculo, fecha, estado')
-                .eq('fecha', requestForm.fecha_sugerida)
-                .neq('estado', 'Cancelado')
-
-            if (checkError) {
-                console.error(checkError)
-            } else {
-                const dateParts = requestForm.fecha_sugerida.split('-')
-                const formattedDate = `${dateParts[2]}/${dateParts[1]}/${dateParts[0]}`
-                const matchingTrips = (scheduledTrips || []).filter(
-                    t => (t.tipo_vehiculo || '').toLowerCase() === requestForm.tipo_vehiculo.toLowerCase()
-                )
-
-                if (!scheduledTrips || scheduledTrips.length === 0) {
-                    const msg = requestForm.tipo_vehiculo === 'Avioneta'
-                        ? `No hay vuelos programados para la fecha seleccionada (${formattedDate}). Por favor elige otra fecha o consulta con Administración/RH.`
-                        : `No hay viajes de ${requestForm.tipo_vehiculo} programados para la fecha seleccionada (${formattedDate}). Por favor selecciona otra fecha.`
-                    setErrorMsg(msg)
-                    setLoading(false)
-                    return
-                }
-
-                if (matchingTrips.length === 0) {
-                    const msg = requestForm.tipo_vehiculo === 'Avioneta'
-                        ? `No hay vuelos de avioneta programados para la fecha seleccionada (${formattedDate}). Por favor elige otra fecha.`
-                        : `No hay viajes de ${requestForm.tipo_vehiculo} programados para la fecha seleccionada (${formattedDate}). Por favor selecciona otra fecha.`
-                    setErrorMsg(msg)
-                    setLoading(false)
-                    return
-                }
-            }
-
-            // Clean phone number
-            const cleanPhone = requestForm.celular_whatsapp.replace(/\D/g, '')
-
-            const { data, error } = await supabase
-                .from('transporte_personal_solicitudes')
-                .insert([{
-                    nombre_completo: requestForm.nombre_completo.trim(),
-                    departamento: requestForm.departamento.trim(),
-                    celular_whatsapp: cleanPhone,
-                    tipo_vehiculo: requestForm.tipo_vehiculo,
-                    fecha_sugerida: requestForm.fecha_sugerida,
-                    estatus: 'Pendiente'
-                }])
-                .select('id_solicitud')
-                .single()
-
-            if (error) throw error
-
-            if (data) {
-                const folio = data.id_solicitud.substring(0, 8).toUpperCase()
-                setRequestFolio(folio)
-                setSuccessMsg(`¡Solicitud registrada con éxito! Tu folio de seguimiento es: ${folio}.`)
-                setMode('request') // Stay on request page but show success banner
-                // Reset form
-                setRequestForm({
-                    nombre_completo: '',
-                    departamento: '',
-                    celular_whatsapp: '',
-                    tipo_vehiculo: 'Autobús',
-                    fecha_sugerida: new Date().toISOString().split('T')[0]
-                })
-            }
-        } catch (err: any) {
-            console.error(err)
-            setErrorMsg('Error al guardar la solicitud en el servidor: ' + (err.message || err))
-        } finally {
-            setLoading(false)
-        }
+    loadPortalData(user)
+    if (activeInvite?.id_invitacion === inv.id_invitacion) {
+      setActiveInvite({ ...inv, estatus: decision })
+      fetchInviteMsgs(inv.id_invitacion)
     }
+  }
 
-    const handleOwnTravelSubmit = async (e: React.FormEvent) => {
-        e.preventDefault()
-        if (!ownTravelForm.nombre_completo.trim() || !ownTravelForm.departamento.trim() || !ownTravelForm.celular_whatsapp.trim()) {
-            setErrorMsg('Por favor llena los campos obligatorios.')
-            return
-        }
+  const handleSendInviteChatMsg = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!user || !activeInvite || !newInviteMsg.trim()) return
+    await supabase.from('viajes_invitaciones_mensajes').insert([
+      {
+        id_invitacion: activeInvite.id_invitacion,
+        autor_nombre: user.nombre_completo,
+        es_admin: false,
+        mensaje: newInviteMsg.trim(),
+      },
+    ])
+    setNewInviteMsg('')
+    fetchInviteMsgs(activeInvite.id_invitacion)
+  }
 
-        setLoading(true)
-        setErrorMsg('')
-        setSuccessMsg('')
+  // Create reservation request from profile
+  const handleCreateReservation = async (e: React.FormEvent, tripOverride?: any) => {
+    e.preventDefault()
+    if (!user) return
+    setReqSaving(true)
+    setReqStatus(null)
+    try {
+      const targetTipo = tripOverride ? tripOverride.tipo_vehiculo : reqTipo
+      const targetFecha = tripOverride ? tripOverride.fecha : reqFecha
 
-        try {
-            const cleanPhone = ownTravelForm.celular_whatsapp.replace(/\D/g, '')
+      if (reserveSubMode === 'cuenta_propia' && !tripOverride) {
+        const { error } = await supabase.from('transporte_personal_solicitudes').insert([
+          {
+            nombre_completo: user.nombre_completo,
+            departamento: user.departamento,
+            celular_whatsapp: user.telefono,
+            tipo_vehiculo: 'Particular',
+            estatus: 'Por cuenta propia',
+            fecha_sugerida: targetFecha,
+            id_usuario: user.id_usuario,
+            observaciones: reqNota.trim() || null,
+          },
+        ])
+        if (error) throw error
+        setReqStatus({ ok: true, msg: '✅ Aviso registrado: viajarás por tu cuenta.' })
+        setReqNota('')
+        loadPortalData(user)
+        return
+      }
 
-            const { data: insertData, error } = await supabase
-                .from('transporte_personal_solicitudes')
-                .insert([{
-                    nombre_completo: ownTravelForm.nombre_completo.trim(),
-                    departamento: ownTravelForm.departamento.trim(),
-                    celular_whatsapp: cleanPhone,
-                    tipo_vehiculo: 'Particular',
-                    estatus: 'Por cuenta propia',
-                    fecha_sugerida: ownTravelForm.fecha_viaje,
-                }])
-                .select('id_solicitud')
-                .single()
+      // Check matching scheduled trips
+      const matches = viajes.filter(
+        (v) => v.fecha === targetFecha && muroFromVehiculo(v.tipo_vehiculo) === muroFromVehiculo(targetTipo)
+      )
+      if (matches.length === 0) {
+        setReqStatus({
+          ok: false,
+          msg: `No hay salidas de ${targetTipo} programadas para el ${formatFechaCorta(targetFecha)}. Revisa el calendario en los muros.`,
+        })
+        return
+      }
 
-            if (error) throw error
+      const { data: inserted, error } = await supabase
+        .from('transporte_personal_solicitudes')
+        .insert([
+          {
+            nombre_completo: user.nombre_completo,
+            departamento: user.departamento,
+            celular_whatsapp: user.telefono,
+            tipo_vehiculo: targetTipo,
+            fecha_sugerida: targetFecha,
+            estatus: 'Pendiente',
+          },
+        ])
+        .select('id_solicitud')
+        .single()
 
-            // Intentar guardar observaciones si la columna ya existe en la BD
-            if (insertData && ownTravelForm.observaciones.trim()) {
-                await supabase
-                    .from('transporte_personal_solicitudes')
-                    .update({ observaciones: ownTravelForm.observaciones.trim() })
-                    .eq('id_solicitud', insertData.id_solicitud)
-                    .then(() => {}) // ignorar error si la columna aún no existe
-            }
+      if (error) throw error
+      // Try attaching optional fields cleanly if migration already ran
+      if (inserted?.id_solicitud) {
+        await supabase
+          .from('transporte_personal_solicitudes')
+          .update({
+            id_usuario: user.id_usuario,
+            observaciones: reqNota.trim() || null,
+            pase_temporal_avioneta:
+              muroFromVehiculo(targetTipo) === 'Avioneta' && user.tipo_acceso !== 'Avioneta',
+          })
+          .eq('id_solicitud', inserted.id_solicitud)
+          .then(() => {})
+      }
 
-
-            localStorage.setItem('rh_viaje_celular', ownTravelForm.celular_whatsapp)
-            setSavedPhone(true)
-
-            setSuccessMsg('✅ Aviso registrado. El administrador fue notificado. Recibirás un WhatsApp de confirmación a tu número.')
-            setMode('own_travel')
-            setOwnTravelForm({
-                nombre_completo: '',
-                departamento: '',
-                celular_whatsapp: '',
-                fecha_viaje: new Date().toISOString().split('T')[0],
-                observaciones: ''
-            })
-        } catch (err: any) {
-            console.error(err)
-            setErrorMsg('Error al guardar el aviso: ' + (err.message || err))
-        } finally {
-            setLoading(false)
-        }
+      setReqStatus({
+        ok: true,
+        msg: `✅ Solicitud enviada (${targetTipo} — ${formatFechaCorta(targetFecha)}). Te confirmaremos tu asiento y boleto aquí mismo y por WhatsApp.`,
+      })
+      setReqNota('')
+      loadPortalData(user)
+    } catch (err: any) {
+      setReqStatus({ ok: false, msg: err.message || 'Error al registrar solicitud.' })
+    } finally {
+      setReqSaving(false)
     }
+  }
 
-    const handleQueryPass = async (e: React.FormEvent) => {
-        e.preventDefault()
-        if (!queryForm.celular_whatsapp.trim() || !queryForm.clave_confirmacion.trim()) {
-            setErrorMsg('Llena ambos campos para consultar.')
-            return
-        }
-
-        setLoading(true)
-        setErrorMsg('')
-
-        try {
-            const cleanPhone = queryForm.celular_whatsapp.replace(/\D/g, '')
-            const cleanClave = queryForm.clave_confirmacion.trim()
-
-            // Query request
-            const { data: solData, error: solError } = await supabase
-                .from('transporte_personal_solicitudes')
-                .select(`
-                    *,
-                    viajes:transporte_personal_viajes(nombre_ruta, fecha, hora, tipo_vehiculo)
-                `)
-                .eq('celular_whatsapp', cleanPhone)
-                .eq('clave_confirmacion', cleanClave)
-                .single()
-
-            if (solError || !solData) {
-                setErrorMsg('No se encontró ningún viaje asignado con ese número de celular y clave. Verifica tus datos o contacta al administrador.')
-                setLoading(false)
-                return
-            }
-
-            if (solData.estatus !== 'Asignado' || !solData.viajes) {
-                setErrorMsg('Tu solicitud aún está pendiente de asignación o fue rechazada. Te enviaremos tu clave por WhatsApp en cuanto se te asigne un lugar.')
-                setLoading(false)
-                return
-            }
-
-            setPassData(solData)
-            setMode('pass')
-        } catch (err: any) {
-            console.error(err)
-            setErrorMsg('Error al consultar el pase de abordaje.')
-        } finally {
-            setLoading(false)
-        }
+  // Cancel booking
+  const handleCancelBooking = async (sol: any) => {
+    if (!confirm('¿Seguro que deseas cancelar esta reservación? Tu asiento se liberará.')) return
+    if (sol.id_viaje && sol.numero_asiento) {
+      await supabase
+        .from('transporte_personal_asientos')
+        .delete()
+        .eq('id_viaje', sol.id_viaje)
+        .eq('numero_asiento', sol.numero_asiento)
     }
+    await supabase
+      .from('transporte_personal_solicitudes')
+      .update({
+        estatus: 'Cancelado',
+        clave_confirmacion: null,
+        id_viaje: null,
+        numero_asiento: null,
+        chofer_nombre: null,
+      })
+      .eq('id_solicitud', sol.id_solicitud)
 
-    const handlePrintPass = () => {
-        window.print()
+    setPassToPrint(null)
+    if (user) loadPortalData(user)
+  }
+
+  // Quick manual folio lookup (non-logged)
+  const handleQuickFolioSearch = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setAuthLoading(true)
+    setAuthError('')
+    try {
+      const cleanPhone = normalizePhone(quickQuery.telefono)
+      const { data, error } = await supabase
+        .from('transporte_personal_solicitudes')
+        .select('*, viajes:transporte_personal_viajes(nombre_ruta, fecha, hora, tipo_vehiculo)')
+        .eq('celular_whatsapp', cleanPhone)
+        .eq('clave_confirmacion', quickQuery.clave.trim())
+        .maybeSingle()
+
+      if (error || !data || !data.viajes) {
+        setAuthError('No encontramos un boleto asignado con ese teléfono y clave.')
+        return
+      }
+      setPassToPrint(data)
+    } finally {
+      setAuthLoading(false)
     }
+  }
 
-    const handleCancelBooking = async () => {
-        if (!passData) return
-        if (!confirm("⚠️ ¿Estás seguro de que deseas cancelar esta reservación de viaje? Tu asiento se liberará y esta acción no se puede deshacer.")) return
+  // Permission helpers
+  const specialFlightIds = useMemo(
+    () => new Set(accesosEspeciales.map((a) => a.id_viaje)),
+    [accesosEspeciales]
+  )
+  const canSeeAvionetaWall = user?.tipo_acceso === 'Avioneta'
+  const allowedWalls: MuroTipo[] = canSeeAvionetaWall
+    ? ['Autobús', 'Avioneta', 'Camioneta']
+    : ['Autobús', 'Camioneta']
 
-        setLoading(true)
-        try {
-            // 1. Delete occupied seat
-            const { error: seatErr } = await supabase
-                .from('transporte_personal_asientos')
-                .delete()
-                .eq('id_viaje', passData.id_viaje)
-                .eq('numero_asiento', passData.numero_asiento)
+  const specialAvionetaTrips = useMemo(() => {
+    if (!user || canSeeAvionetaWall) return []
+    return viajes.filter((v) => muroFromVehiculo(v.tipo_vehiculo) === 'Avioneta' && specialFlightIds.has(v.id_viaje))
+  }, [viajes, specialFlightIds, canSeeAvionetaWall, user])
 
-            if (seatErr) throw seatErr
+  const pendingInvitesCount = invitaciones.filter((i) => i.estatus === 'Pendiente').length
 
-            // 2. Mark request as Cancelled in solicitudes table
-            const { error: solErr } = await supabase
-                .from('transporte_personal_solicitudes')
-                .update({
-                    estatus: 'Cancelado',
-                    clave_confirmacion: null,
-                    id_viaje: null,
-                    numero_asiento: null,
-                    chofer_nombre: null
-                })
-                .eq('id_solicitud', passData.id_solicitud)
-
-            if (solErr) throw solErr
-
-            alert("Tu reservación ha sido cancelada con éxito y tu asiento ha sido liberado.")
-            setMode('menu')
-            setPassData(null)
-            setQueryForm({ celular_whatsapp: '', clave_confirmacion: '' })
-        } catch (err: any) {
-            console.error(err)
-            alert("Error al cancelar la reservación: " + (err.message || err))
-        } finally {
-            setLoading(false)
-        }
+  const wallViajes = viajes.filter((v) => muroFromVehiculo(v.tipo_vehiculo) === muroActivo)
+  const wallPosts = posts.filter((p) => p.muro === muroActivo)
+  const chatByViaje = useMemo(() => new Map(chats.map((c) => [c.id_viaje, c])), [chats])
+  const viajeById = useMemo(() => new Map(viajes.map((v) => [v.id_viaje, v])), [viajes])
+  const myTicketByViaje = useMemo(() => {
+    const m = new Map<string, any>()
+    for (const s of misSolicitudes) {
+      if (s.estatus === 'Asignado' && s.id_viaje) m.set(s.id_viaje, s)
     }
+    return m
+  }, [misSolicitudes])
 
+  // Keep muroActivo allowed if user loses Avioneta role
+  useEffect(() => {
+    if (user && !canSeeAvionetaWall && muroActivo === 'Avioneta') {
+      setMuroActivo('Autobús')
+    }
+  }, [user, canSeeAvionetaWall, muroActivo])
+
+  // ====================== BOARDING PASS PRINT VIEW ======================
+  if (passToPrint) {
+    const v = passToPrint.viajes
     return (
-        <div className="min-h-screen bg-[#07080a] text-zinc-300 font-mono relative overflow-x-hidden flex flex-col justify-between">
-            {/* Cyberpunk HUD grid overlay */}
-            <div className="absolute inset-0 z-0 opacity-[0.03] pointer-events-none bg-[linear-gradient(to_right,#808080_1px,transparent_1px),linear-gradient(to_bottom,#808080_1px,transparent_1px)] bg-[size:24px_24px]" />
-            <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-cyan-500/20 to-transparent shadow-[0_0_10px_rgba(34,211,238,0.3)] animate-pulse pointer-events-none" />
+      <div className="min-h-screen bg-slate-950 text-white p-4 sm:p-8 flex flex-col items-center justify-center">
+        <div className="max-w-md w-full bg-white text-slate-900 rounded-3xl overflow-hidden shadow-2xl border-4 border-red-600 print:shadow-none">
+          <div className="bg-[#0b1220] text-white p-5 flex items-center justify-between border-b-4 border-red-600">
+            <div className="flex items-center gap-3">
+              <img src="/logo-grupo-bacis.jpg" alt="Grupo Bacis" className="h-11 w-auto rounded bg-white p-1" />
+              <div>
+                <p className="text-[10px] font-black tracking-widest text-red-400 uppercase">Pase de Abordaje</p>
+                <h2 className="font-black text-base">{v?.tipo_vehiculo || passToPrint.tipo_vehiculo}</h2>
+              </div>
+            </div>
+            <div className="text-right">
+              <span className="text-[10px] uppercase text-slate-400 block">Asiento</span>
+              <span className="text-2xl font-black text-amber-400">{passToPrint.numero_asiento || 'S/A'}</span>
+            </div>
+          </div>
 
-            {/* Header */}
-            <header className="border-b border-zinc-900 bg-zinc-950/80 backdrop-blur-md py-4 px-6 z-10 flex justify-between items-center shrink-0">
-                <div className="flex items-center gap-3">
-                    <div className="h-8 w-8 rounded bg-cyan-500/20 border border-cyan-500 flex items-center justify-center text-cyan-400">
-                        <HardHat className="w-5 h-5" />
+          <div className="p-6 space-y-4">
+            <div>
+              <p className="text-[10px] font-bold uppercase text-slate-400">Pasajero</p>
+              <p className="text-lg font-black">{passToPrint.nombre_completo}</p>
+              <p className="text-xs text-slate-500 font-bold">{passToPrint.departamento}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200 text-xs">
+              <div>
+                <span className="text-[10px] uppercase text-slate-400 font-bold block">Ruta</span>
+                <span className="font-black">{v?.nombre_ruta || 'Por confirmar'}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase text-slate-400 font-bold block">Clave</span>
+                <span className="font-mono font-black text-red-600">{passToPrint.clave_confirmacion}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase text-slate-400 font-bold block">Fecha</span>
+                <span className="font-black">{formatFechaCorta(v?.fecha || passToPrint.fecha_sugerida)}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase text-slate-400 font-bold block">Hora Salida</span>
+                <span className="font-black">{formatHoraCorta(v?.hora)}</span>
+              </div>
+            </div>
+            {passToPrint.chofer_nombre && (
+              <p className="text-xs text-slate-600">
+                <strong>Operador / Piloto:</strong> {passToPrint.chofer_nombre}
+              </p>
+            )}
+            <div className="flex gap-2 print:hidden pt-2">
+              <button
+                onClick={() => window.print()}
+                className="flex-1 bg-slate-900 hover:bg-black text-white font-black text-xs py-3 rounded-xl flex items-center justify-center gap-2"
+              >
+                <Printer className="w-4 h-4" /> Imprimir / Guardar PDF
+              </button>
+              <button
+                onClick={() => setPassToPrint(null)}
+                className="px-4 py-3 rounded-xl border border-slate-300 text-slate-700 font-bold text-xs"
+              >
+                Volver
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  // ====================== AUTH SCREEN (LOGIN / REGISTER / DRIVER) ======================
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-[#070b14] text-slate-100 flex flex-col justify-between relative overflow-x-hidden">
+        <div className="absolute inset-0 opacity-20 pointer-events-none bg-[radial-gradient(circle_at_top_right,#dc2626_0%,transparent_38%),radial-gradient(circle_at_bottom_left,#1d4ed8_0%,transparent_40%)]" />
+
+        <header className="relative z-10 border-b border-slate-800/80 bg-[#0b1220]/90 backdrop-blur-md px-5 py-3.5 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <img src="/logo-grupo-bacis.jpg" alt="Grupo Bacis" className="h-10 w-auto rounded-lg bg-white p-1 shadow" />
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-widest text-red-400 leading-none">Grupo Bacis</p>
+              <h1 className="text-sm font-black text-white tracking-wide">Portal de Viajes y Muros</h1>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button
+              onClick={() => {
+                setAuthView('quick_folio')
+                setAuthError('')
+              }}
+              className="text-[11px] font-bold px-3 py-1.5 rounded-xl border border-slate-700 hover:bg-slate-800 text-slate-200 flex items-center gap-1.5"
+            >
+              <Search className="w-3.5 h-3.5" /> Consultar Folio
+            </button>
+            <button
+              onClick={() => {
+                setAuthView('driver')
+                setAuthError('')
+              }}
+              className="text-[11px] font-bold px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 flex items-center gap-1.5"
+            >
+              <Truck className="w-3.5 h-3.5" /> Choferes
+            </button>
+          </div>
+        </header>
+
+        <main className="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-8">
+          {authView === 'driver' ? (
+            <div className="w-full max-w-3xl space-y-4">
+              <button
+                onClick={() => setAuthView('login')}
+                className="flex items-center gap-2 text-xs font-bold text-amber-400 hover:text-amber-300"
+              >
+                <ArrowLeft className="w-4 h-4" /> Volver al inicio de sesión
+              </button>
+              <ChoferSalidasDurangoWidget darkTheme />
+            </div>
+          ) : (
+            <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+              {/* Welcome Card with Bacita */}
+              <div className="hidden md:flex flex-col items-center text-center bg-[#0d1526]/80 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
+                <div className="relative w-48 h-48 rounded-full bg-white p-1.5 border-4 border-red-600 shadow-2xl shadow-red-900/40 overflow-hidden">
+                  <img
+                    src="/bacita/bacita-idle.jpg"
+                    alt="Bacita - Asistente Grupo Bacis"
+                    className="w-full h-full object-cover object-top rounded-full"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-red-600/20 border border-red-500/40 text-red-300 text-[10px] font-black uppercase">
+                    <Sparkles className="w-3 h-3" /> Conoce a Bacita IA
+                  </span>
+                  <h2 className="text-2xl font-black text-white">Tus viajes, muros y boletos en un solo lugar</h2>
+                  <p className="text-xs text-slate-400 leading-relaxed max-w-sm">
+                    Registra tu perfil una sola vez. Cuando el administrador te autorice, recibirás aviso por WhatsApp o correo para entrar a los muros, chats temporales y tus boletos digitales.
+                  </p>
+                </div>
+              </div>
+
+              {/* Auth Form Card */}
+              <div className="bg-[#0d1526]/95 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-5">
+                {authView !== 'quick_folio' && (
+                  <div className="grid grid-cols-2 gap-2 bg-slate-900/90 p-1 rounded-2xl border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthView('login')
+                        setAuthError('')
+                        setAuthSuccess('')
+                      }}
+                      className={`py-2.5 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${
+                        authView === 'login' ? 'bg-red-600 text-white shadow' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <LogIn className="w-3.5 h-3.5" /> Iniciar Sesión
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthView('register')
+                        setAuthError('')
+                        setAuthSuccess('')
+                      }}
+                      className={`py-2.5 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${
+                        authView === 'register' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <UserPlus className="w-3.5 h-3.5" /> Crear Perfil
+                    </button>
+                  </div>
+                )}
+
+                {authView === 'login' && (
+                  <form onSubmit={handleLogin} className="space-y-4">
+                    <div>
+                      <h3 className="text-lg font-black text-white">Entrar al Portal</h3>
+                      <p className="text-xs text-slate-400">Usa tu teléfono registrado y tu PIN/contraseña.</p>
                     </div>
                     <div>
-                        <span className="text-[8px] text-zinc-500 font-bold uppercase tracking-widest block leading-none">SISTEMA BACIS</span>
-                        <span className="text-sm font-black text-white uppercase tracking-wider block">PORTAL AUTO-SERVICIO VIAJES</span>
+                      <label className="text-[10px] font-bold uppercase text-slate-400">Teléfono / WhatsApp (10 dígitos)</label>
+                      <input
+                        type="tel"
+                        required
+                        value={loginForm.telefono}
+                        onChange={(e) => setLoginForm({ ...loginForm, telefono: e.target.value })}
+                        placeholder="Ej. 6181234567"
+                        className="w-full mt-1 p-3 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-red-500"
+                      />
                     </div>
-                </div>
-                <div>
-                    <span className="text-[9px] text-zinc-600 border border-zinc-800 px-2 py-1 rounded bg-zinc-900/40">ONLINE</span>
-                </div>
-            </header>
-
-            {/* Main Area */}
-            <main className="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 md:p-8 flex items-center justify-center z-10">
-                
-                {/* 1. SELECTION MENU */}
-                {mode === 'menu' && (
-                    <div className="w-full max-w-lg space-y-6 animate-in fade-in duration-500">
-                        <div className="text-center space-y-2 mb-8">
-                            <h1 className="text-3xl font-black text-white uppercase tracking-wider">¿Qué deseas realizar hoy?</h1>
-                            <p className="text-xs text-zinc-500">Selecciona una opción para programar tu viaje o consultar tu boleto asignado.</p>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            {/* Request ride option */}
-                            <button
-                                onClick={() => { setMode('request'); setErrorMsg(''); setSuccessMsg(''); }}
-                                className="bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-850 hover:border-cyan-500/50 p-6 rounded-2xl text-left transition-all duration-300 group flex flex-col justify-between h-48 relative overflow-hidden"
-                            >
-                                <div className="absolute top-0 right-0 w-24 h-24 bg-cyan-500/5 rounded-full blur-xl group-hover:bg-cyan-500/10 transition-all" />
-                                <div className="p-3 bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 rounded-xl w-fit">
-                                    <Bus className="w-6 h-6" />
-                                </div>
-                                <div>
-                                    <h3 className="text-md font-bold text-white uppercase tracking-wider group-hover:text-cyan-400 transition-colors">1. Solicitar Viaje</h3>
-                                    <p className="text-[10px] text-zinc-500 mt-1 leading-relaxed">Registra tus datos de contacto y fecha deseada. Nosotros te asignamos tu lugar.</p>
-                                </div>
-                            </button>
-
-                            {/* Query ticket option */}
-                            <button
-                                onClick={() => { setMode('query'); setErrorMsg(''); setSuccessMsg(''); }}
-                                className="bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-850 hover:border-amber-500/50 p-6 rounded-2xl text-left transition-all duration-300 group flex flex-col justify-between h-48 relative overflow-hidden"
-                            >
-                                <div className="absolute top-0 right-0 w-24 h-24 bg-amber-500/5 rounded-full blur-xl group-hover:bg-amber-500/10 transition-all" />
-                                <div className="p-3 bg-amber-500/10 border border-amber-500/20 text-amber-500 rounded-xl w-fit">
-                                    <Lock className="w-6 h-6" />
-                                </div>
-                                <div>
-                                    <h3 className="text-md font-bold text-white uppercase tracking-wider group-hover:text-amber-400 transition-colors">2. Consultar Boleto</h3>
-                                    <p className="text-[10px] text-zinc-500 mt-1 leading-relaxed">Ingresa la clave que te enviamos por WhatsApp para ver tu asiento, fecha y chofer asignado.</p>
-                                </div>
-                            </button>
-
-                            {/* Own travel option */}
-                            <button
-                                onClick={() => { setMode('own_travel'); setErrorMsg(''); setSuccessMsg(''); }}
-                                className="sm:col-span-2 bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-850 hover:border-emerald-500/50 p-6 rounded-2xl text-left transition-all duration-300 group flex flex-col justify-between h-44 relative overflow-hidden"
-                            >
-                                <div className="absolute top-0 right-0 w-24 h-24 bg-emerald-500/5 rounded-full blur-xl group-hover:bg-emerald-500/10 transition-all" />
-                                <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 rounded-xl w-fit">
-                                    <Car className="w-6 h-6" />
-                                </div>
-                                <div>
-                                    <h3 className="text-md font-bold text-white uppercase tracking-wider group-hover:text-emerald-400 transition-colors">3. Viajar por mi cuenta</h3>
-                                    <p className="text-[10px] text-zinc-500 mt-1 leading-relaxed">Avisa que viajarás independiente a Durango. Te confirmaremos por WhatsApp.</p>
-                                </div>
-                            </button>
-
-                            {/* Driver salida Durango-Bacis option */}
-                            <button
-                                onClick={() => { setMode('driver_salida'); setErrorMsg(''); setSuccessMsg(''); }}
-                                className="sm:col-span-2 bg-zinc-900/80 hover:bg-zinc-900 border border-amber-500/30 hover:border-amber-400 p-6 rounded-2xl text-left transition-all duration-300 group flex flex-col justify-between h-44 relative overflow-hidden"
-                            >
-                                <div className="absolute top-0 right-0 w-28 h-28 bg-amber-500/10 rounded-full blur-xl group-hover:bg-amber-500/20 transition-all" />
-                                <div className="p-3 bg-amber-500/15 border border-amber-500/30 text-amber-400 rounded-xl w-fit">
-                                    <Truck className="w-6 h-6" />
-                                </div>
-                                <div>
-                                    <h3 className="text-md font-bold text-amber-400 uppercase tracking-wider group-hover:text-amber-300 transition-colors">4. 🛻 Salida de Camioneta / Chofer (Durango - Bacis)</h3>
-                                    <p className="text-[10px] text-zinc-400 mt-1 leading-relaxed">Confirma que ya vas de salida, revisa tu vale de diésel en Durango y reporta qué show hay en el camino.</p>
-                                </div>
-                            </button>
-                        </div>
-
-                        <div className="mt-8 text-center pt-4 border-t border-zinc-900">
-                            <Link href="/" className="text-[10px] text-zinc-600 hover:text-cyan-400 transition-colors uppercase">
-                                [ Acceso Administrativo / RH ]
-                            </Link>
-                        </div>
+                    <div>
+                      <label className="text-[10px] font-bold uppercase text-slate-400">Contraseña o PIN</label>
+                      <input
+                        type="password"
+                        required
+                        value={loginForm.pin}
+                        onChange={(e) => setLoginForm({ ...loginForm, pin: e.target.value })}
+                        placeholder="Tu PIN de acceso"
+                        className="w-full mt-1 p-3 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-red-500"
+                      />
                     </div>
+                    {authError && (
+                      <div className="bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-bold p-3 rounded-xl">
+                        {authError}
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={authLoading}
+                      className="w-full py-3.5 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black text-xs flex items-center justify-center gap-2 shadow-lg"
+                    >
+                      {authLoading ? 'VERIFICANDO...' : 'ENTRAR A LOS MUROS'}
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </form>
                 )}
 
-                {/* 2. REQUEST TRAVEL FORM */}
-                {mode === 'request' && (
-                    <div className="w-full max-w-lg bg-zinc-900/50 border border-zinc-850 rounded-3xl p-6 sm:p-8 relative shadow-2xl animate-in zoom-in-95 duration-400">
-                        <div className="absolute -top-1.5 -left-1.5 w-4 h-4 border-t-2 border-l-2 border-cyan-500" />
-                        <div className="absolute -top-1.5 -right-1.5 w-4 h-4 border-t-2 border-r-2 border-cyan-500" />
-                        <div className="absolute -bottom-1.5 -left-1.5 w-4 h-4 border-b-2 border-l-2 border-cyan-500" />
-                        <div className="absolute -bottom-1.5 -right-1.5 w-4 h-4 border-b-2 border-r-2 border-cyan-500" />
-
-                        <div className="flex justify-between items-center mb-6 pb-4 border-b border-zinc-850">
-                            <button 
-                                onClick={() => setMode('menu')}
-                                className="text-xs font-bold text-zinc-500 hover:text-white flex items-center gap-1 transition-colors uppercase"
-                            >
-                                <ArrowLeft className="w-3.5 h-3.5" /> Atrás
-                            </button>
-                            <h2 className="text-md font-bold text-white uppercase tracking-wider">Nueva Solicitud de Viaje</h2>
-                        </div>
-
-                        {successMsg ? (
-                            <div className="space-y-6 py-4 text-center">
-                                <div className="w-12 h-12 bg-cyan-500/10 border border-cyan-500 text-cyan-400 rounded-full flex items-center justify-center mx-auto animate-bounce">
-                                    <Check className="w-6 h-6" />
-                                </div>
-                                <div className="space-y-2">
-                                    <h3 className="text-lg font-bold text-white uppercase">Registro Guardado</h3>
-                                    <p className="text-xs text-zinc-400 max-w-sm mx-auto leading-relaxed">
-                                        {successMsg}
-                                    </p>
-                                    <p className="text-[10px] text-zinc-500 max-w-xs mx-auto pt-2">
-                                        Te enviaremos un mensaje de WhatsApp a tu número de celular registrado cuando hayamos asignado tu transporte, indicando tu clave de confirmación, asiento y chofer.
-                                    </p>
-                                </div>
-                                <button 
-                                    onClick={() => { setSuccessMsg(''); setMode('menu'); }}
-                                    className="px-6 py-2.5 bg-cyan-500 hover:bg-cyan-400 text-black font-black rounded-xl text-xs uppercase"
-                                >
-                                    Volver al Menú
-                                </button>
-                            </div>
-                        ) : (
-                            <form onSubmit={handleCreateRequest} className="space-y-4">
-                                {/* Name */}
-                                <div className="space-y-1">
-                                    <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Nombre Completo</label>
-                                    <input 
-                                        type="text" 
-                                        required
-                                        placeholder="Ej. Juan Pérez M."
-                                        value={requestForm.nombre_completo}
-                                        onChange={e => setRequestForm({...requestForm, nombre_completo: e.target.value})}
-                                        className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3 px-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                                    />
-                                </div>
-
-                                {/* Department */}
-                                <div className="space-y-1">
-                                    <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Departamento</label>
-                                    <input 
-                                        type="text" 
-                                        required
-                                        placeholder="Ej. Operaciones, Geología, Administración"
-                                        value={requestForm.departamento}
-                                        onChange={e => setRequestForm({...requestForm, departamento: e.target.value})}
-                                        className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3 px-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                                    />
-                                </div>
-
-                                {/* WhatsApp Cellphone */}
-                                <div className="space-y-1">
-                                    <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Celular (WhatsApp)</label>
-                                    <div className="relative">
-                                        <Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-655 text-zinc-600" />
-                                        <input 
-                                            type="tel" 
-                                            required
-                                            placeholder="10 dígitos (ej. 6181234567)"
-                                            value={requestForm.celular_whatsapp}
-                                            onChange={e => handlePhoneChange(e.target.value, setRequestForm)}
-                                            className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3 pl-10 pr-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                                        />
-                                    </div>
-                                    {savedPhone && requestForm.celular_whatsapp && (
-                                        <div className="text-[10px] text-zinc-500 pt-1">
-                                            📱 Número recordado · <button type="button" onClick={() => clearSavedPhone(setRequestForm)} className="text-cyan-500 hover:underline">Borrarlo</button>
-                                        </div>
-                                    )}
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-4">
-                                    {/* Vehicle type */}
-                                    <div className="space-y-1">
-                                        <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Transporte</label>
-                                        <select 
-                                            value={requestForm.tipo_vehiculo}
-                                            onChange={e => setRequestForm({...requestForm, tipo_vehiculo: e.target.value})}
-                                            className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3 px-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-cyan-500 font-bold"
-                                        >
-                                            <option value="Autobús">Autobús (Camión)</option>
-                                            <option value="Combi">Combi (14 Lugares)</option>
-                                            <option value="Avioneta">Avioneta (Vuelo)</option>
-                                            <option value="Alterna">Alterna (Contratistas / Particular)</option>
-                                        </select>
-                                    </div>
-
-                                    {/* Travel date */}
-                                    <div className="space-y-1">
-                                        <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Fecha de Viaje</label>
-                                        <input 
-                                            type="date" 
-                                            required
-                                            value={requestForm.fecha_sugerida}
-                                            onChange={e => setRequestForm({...requestForm, fecha_sugerida: e.target.value})}
-                                            className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3 px-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                                        />
-                                    </div>
-                                </div>
-
-                                {dateAvailability && (
-                                    <div className={`p-3 rounded-xl border text-[11px] font-bold transition-all leading-relaxed ${
-                                        dateAvailability.available 
-                                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400' 
-                                            : 'bg-rose-500/10 border-rose-500/30 text-rose-400 animate-pulse'
-                                    }`}>
-                                        {dateAvailability.message}
-                                    </div>
-                                )}
-
-                                {errorMsg && (
-                                    <div className="bg-red-500/10 border border-red-500/20 text-red-400 text-[10px] p-2.5 rounded-lg text-center font-bold">
-                                        {errorMsg}
-                                    </div>
-                                )}
-
-                                <button
-                                    type="submit"
-                                    disabled={loading}
-                                    className="w-full bg-gradient-to-r from-cyan-600 to-cyan-500 hover:from-cyan-500 hover:to-cyan-400 text-black font-black py-3.5 rounded-xl transition-all flex items-center justify-center gap-2 text-xs shadow-lg shadow-cyan-500/10 disabled:opacity-50"
-                                >
-                                    {loading ? 'REGISTRANDO SOLICITUD...' : 'ENVIAR SOLICITUD DE VIAJE'}
-                                    {!loading && <ArrowRight className="w-4 h-4" />}
-                                </button>
-                            </form>
-                        )}
+                {authView === 'register' && (
+                  <form onSubmit={handleRegister} className="space-y-3">
+                    <div>
+                      <h3 className="text-lg font-black text-white">Crear mi Perfil de Viajero</h3>
+                      <p className="text-xs text-slate-400">El administrador autorizará tu cuenta y te avisará para ingresar.</p>
                     </div>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Nombre completo"
+                      value={regForm.nombre_completo}
+                      onChange={(e) => setRegForm({ ...regForm, nombre_completo: e.target.value })}
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    />
+                    <input
+                      type="text"
+                      required
+                      placeholder="Departamento (Ej. Mina, Planta, RH)"
+                      value={regForm.departamento}
+                      onChange={(e) => setRegForm({ ...regForm, departamento: e.target.value })}
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    />
+                    <input
+                      type="tel"
+                      required
+                      placeholder="Teléfono / WhatsApp (10 dígitos)"
+                      value={regForm.telefono}
+                      onChange={(e) => setRegForm({ ...regForm, telefono: e.target.value })}
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    />
+                    <input
+                      type="email"
+                      placeholder="Correo (opcional, para recibir aviso de activación)"
+                      value={regForm.email}
+                      onChange={(e) => setRegForm({ ...regForm, email: e.target.value })}
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={4}
+                      placeholder="Crea una contraseña o PIN (mínimo 4 caracteres)"
+                      value={regForm.pin}
+                      onChange={(e) => setRegForm({ ...regForm, pin: e.target.value })}
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    />
+                    {authError && (
+                      <div className="bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-bold p-2.5 rounded-xl">
+                        {authError}
+                      </div>
+                    )}
+                    {authSuccess && (
+                      <div className="bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-bold p-3 rounded-xl">
+                        {authSuccess}
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={authLoading}
+                      className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-black text-xs"
+                    >
+                      {authLoading ? 'REGISTRANDO...' : 'SOLICITAR ALTA DE PERFIL'}
+                    </button>
+                  </form>
                 )}
 
-                {/* 3. QUERY PASSCODE FORM */}
-                {mode === 'query' && (
-                    <div className="w-full max-w-md bg-zinc-900/50 border border-zinc-850 rounded-3xl p-6 sm:p-8 relative shadow-2xl animate-in zoom-in-95 duration-400">
-                        <div className="absolute -top-1.5 -left-1.5 w-4 h-4 border-t-2 border-l-2 border-amber-500" />
-                        <div className="absolute -top-1.5 -right-1.5 w-4 h-4 border-t-2 border-r-2 border-amber-500" />
-                        <div className="absolute -bottom-1.5 -left-1.5 w-4 h-4 border-b-2 border-l-2 border-amber-500" />
-                        <div className="absolute -bottom-1.5 -right-1.5 w-4 h-4 border-b-2 border-r-2 border-amber-500" />
-
-                        <div className="flex justify-between items-center mb-6 pb-4 border-b border-zinc-850">
-                            <button 
-                                onClick={() => setMode('menu')}
-                                className="text-xs font-bold text-zinc-500 hover:text-white flex items-center gap-1 transition-colors uppercase"
-                            >
-                                <ArrowLeft className="w-3.5 h-3.5" /> Atrás
-                            </button>
-                            <h2 className="text-md font-bold text-white uppercase tracking-wider">Consultar Boleto</h2>
-                        </div>
-
-                        <form onSubmit={handleQueryPass} className="space-y-4">
-                            <div className="space-y-1.5">
-                                <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Número de Celular (WhatsApp)</label>
-                                <div className="relative">
-                                    <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-655 text-zinc-650 text-zinc-600" />
-                                    <input 
-                                        type="tel" 
-                                        required
-                                        placeholder="Ingresa tus 10 dígitos"
-                                        value={queryForm.celular_whatsapp}
-                                        onChange={e => handlePhoneChange(e.target.value, setQueryForm)}
-                                        className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3.5 pl-10 pr-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
-                                    />
-                                </div>
-                                {savedPhone && queryForm.celular_whatsapp && (
-                                    <div className="text-[10px] text-zinc-500 pt-1">
-                                        📱 Número recordado · <button type="button" onClick={() => clearSavedPhone(setQueryForm)} className="text-amber-500 hover:underline">Borrarlo</button>
-                                    </div>
-                                )}
-                            </div>
-
-                            <div className="space-y-1.5">
-                                <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Clave de Confirmación</label>
-                                <div className="relative">
-                                    <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-650 text-zinc-600" />
-                                    <input 
-                                        type="text" 
-                                        required
-                                        placeholder="Ej. BC-1234"
-                                        value={queryForm.clave_confirmacion}
-                                        onChange={e => setQueryForm({...queryForm, clave_confirmacion: e.target.value})}
-                                        className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3.5 pl-10 pr-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-amber-500 font-mono tracking-widest"
-                                    />
-                                </div>
-                            </div>
-
-                            {errorMsg && (
-                                <div className="bg-red-500/10 border border-red-500/20 text-red-400 text-[10px] p-2.5 rounded-lg text-center font-bold">
-                                    {errorMsg}
-                                </div>
-                            )}
-
-                            <button
-                                type="submit"
-                                disabled={loading}
-                                className="w-full bg-amber-500 hover:bg-amber-400 text-black font-black py-3.5 rounded-xl transition-all flex items-center justify-center gap-2 text-xs shadow-lg shadow-amber-500/10"
-                            >
-                                {loading ? 'CONSULTANDO...' : 'CONSULTAR PASE'}
-                                {!loading && <ArrowRight className="w-4 h-4" />}
-                            </button>
-                        </form>
+                {authView === 'quick_folio' && (
+                  <form onSubmit={handleQuickFolioSearch} className="space-y-4">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthView('login')
+                        setAuthError('')
+                      }}
+                      className="text-xs font-bold text-slate-400 hover:text-white flex items-center gap-1"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" /> Volver al Login
+                    </button>
+                    <div>
+                      <h3 className="text-lg font-black text-white">Consulta Rápida de Boleto</h3>
+                      <p className="text-xs text-slate-400">Ingresa tu celular y clave de confirmación.</p>
                     </div>
+                    <input
+                      type="tel"
+                      required
+                      placeholder="Celular / WhatsApp"
+                      value={quickQuery.telefono}
+                      onChange={(e) => setQuickQuery({ ...quickQuery, telefono: e.target.value })}
+                      className="w-full p-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    />
+                    <input
+                      type="text"
+                      required
+                      placeholder="Clave de confirmación"
+                      value={quickQuery.clave}
+                      onChange={(e) => setQuickQuery({ ...quickQuery, clave: e.target.value })}
+                      className="w-full p-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    />
+                    {authError && (
+                      <div className="bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-bold p-2.5 rounded-xl">
+                        {authError}
+                      </div>
+                    )}
+                    <button type="submit" disabled={authLoading} className="w-full py-3 rounded-xl bg-amber-500 text-black font-black text-xs">
+                      VER MI BOLETO
+                    </button>
+                  </form>
                 )}
+              </div>
+            </div>
+          )}
+        </main>
 
-                {/* 4. DIGITAL BOARDING PASS VIEW */}
-                {mode === 'pass' && passData && (
-                    <div className="w-full max-w-lg mx-auto space-y-6">
-                        
-                        {/* Sci-Fi Cyberpunk Boarding Pass Card */}
-                        <div id="boarding-pass" className="bg-[#0b0c10] border border-cyan-500/50 rounded-3xl p-6 sm:p-8 relative shadow-[0_0_50px_rgba(6,182,212,0.15)] overflow-hidden print:border-black print:text-black print:bg-white print:shadow-none">
-                            {/* Glowing lines decorative */}
-                            <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-cyan-500 via-purple-500 to-cyan-500 print:hidden" />
-                            <div className="absolute top-6 right-6 text-cyan-500/40 text-[9px] font-mono tracking-widest uppercase print:hidden">BOARDING_PASS_GEN_V2</div>
-
-                            {/* Ticket Header */}
-                            <div className="flex justify-between items-start border-b border-zinc-800 pb-6 print:border-zinc-300">
-                                <div>
-                                    <h3 className="text-xs font-bold text-cyan-400 tracking-wider uppercase font-mono">PASE DE TRANSPORTE CONFIRMADO</h3>
-                                    <h2 className="text-2xl font-black text-white uppercase tracking-tighter mt-1 print:text-black">
-                                        SISTEMA BACIS
-                                    </h2>
-                                    <p className="text-[8px] text-zinc-500 tracking-widest font-mono mt-1 uppercase">SISTEMA INTEGRAL DE TRANSPORTE MINERO</p>
-                                </div>
-                                <div className="text-right">
-                                    <span className="text-[10px] text-zinc-500 uppercase font-mono">CLAVE_TICKET</span>
-                                    <div className="text-lg font-bold text-amber-400 font-mono uppercase tracking-widest mt-1 print:text-black">
-                                        {passData.clave_confirmacion}
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Contingencia Warning Notice */}
-                            {passData.viajes.nombre_ruta.toUpperCase().includes('CONTINGENCIA') && (
-                                <div className="mt-4 bg-rose-500/10 border border-rose-500/30 rounded-xl p-3 flex items-start gap-2.5 animate-pulse print:border-black print:text-black">
-                                    <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5 print:hidden" />
-                                    <div className="text-[10px] font-black text-rose-400 print:text-black uppercase tracking-wider leading-relaxed">
-                                        ⚠️ NOTA: ESTE VIAJE ERA DE AVIONETA PERO SE HARA EN CAMIONETA
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* Passenger Details */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 my-6">
-                                <div className="space-y-4">
-                                    <div>
-                                        <span className="text-[9px] text-zinc-500 uppercase block font-mono">PASAJERO / SOLICITANTE</span>
-                                        <span className="text-sm font-bold text-white uppercase font-mono print:text-black">
-                                            {passData.nombre_completo}
-                                        </span>
-                                    </div>
-                                    <div>
-                                        <span className="text-[9px] text-zinc-500 uppercase block font-mono">DEPARTAMENTO</span>
-                                        <span className="text-xs text-zinc-300 uppercase block font-mono print:text-black">
-                                            {passData.departamento}
-                                        </span>
-                                    </div>
-                                </div>
-                                <div className="space-y-4">
-                                    <div>
-                                        <span className="text-[9px] text-zinc-500 uppercase block font-mono">TIPO DE VEHÍCULO</span>
-                                        <span className="text-sm font-bold text-cyan-400 uppercase font-mono print:text-black flex items-center gap-1.5">
-                                            {passData.tipo_vehiculo === 'Autobús' && <Bus className="w-4 h-4 shrink-0" />}
-                                            {passData.tipo_vehiculo === 'Combi' && <Car className="w-4 h-4 shrink-0" />}
-                                            {passData.tipo_vehiculo === 'Avioneta' && <Plane className="w-4 h-4 shrink-0" />}
-                                            {passData.tipo_vehiculo === 'Camioneta' && <Car className="w-4 h-4 shrink-0" />}
-                                            {passData.tipo_vehiculo === 'Alterna' && <Users className="w-4 h-4 shrink-0" />}
-                                            {passData.tipo_vehiculo}
-                                        </span>
-                                    </div>
-                                    <div>
-                                        <span className="text-[9px] text-zinc-500 uppercase block font-mono">ASIENTO ASIGNADO</span>
-                                        <span className="text-lg font-extrabold text-amber-400 uppercase font-mono print:text-black">
-                                            ASIENTO #{passData.numero_asiento}
-                                        </span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Route & Trip Details */}
-                            <div className="bg-zinc-950 p-4 rounded-2xl border border-zinc-900 my-6 print:bg-zinc-100 print:border-zinc-300 print:text-black">
-                                <div className="text-[9px] text-zinc-500 uppercase block font-mono mb-2">RUTA ASIGNADA</div>
-                                <div className="text-md font-bold text-white uppercase tracking-tight mb-4 print:text-black flex items-center gap-2">
-                                    <MapPin className="w-4 h-4 text-cyan-400 shrink-0" />
-                                    {passData.viajes.nombre_ruta}
-                                </div>
-                                <div className="grid grid-cols-3 gap-4 text-xs font-mono">
-                                    <div>
-                                        <span className="text-[9px] text-zinc-500 uppercase block">FECHA DE SALIDA</span>
-                                        <span className="font-bold text-white print:text-black">{new Date(passData.viajes.fecha + 'T12:00:00').toLocaleDateString()}</span>
-                                    </div>
-                                    <div>
-                                        <span className="text-[9px] text-zinc-500 uppercase block">HORA EMBARQUE</span>
-                                        <span className="font-bold text-white print:text-black">{passData.viajes.hora.substring(0, 5)} Hrs</span>
-                                    </div>
-                                    <div>
-                                        <span className="text-[9px] text-zinc-500 uppercase block">CHOFER</span>
-                                        <span className="font-bold text-white print:text-black truncate block">{passData.chofer_nombre || 'POR CONFIRMAR'}</span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Barcode Mock */}
-                            <div className="flex flex-col items-center justify-center mt-8 pt-6 border-t border-zinc-900 print:border-zinc-300">
-                                <div className="h-10 w-full max-w-sm bg-[repeating-linear-gradient(90deg,#000_0px,#000_2px,transparent_2px,transparent_6px,#000_6px,#000_10px,transparent_10px,transparent_12px)] opacity-80 print:opacity-100" />
-                                <span className="text-[9px] text-zinc-600 font-mono uppercase tracking-[0.4em] mt-2 block">
-                                    *{passData.id_solicitud.substring(0, 18)}*
-                                </span>
-                            </div>
-                        </div>
-
-                        {/* Back / Print Actions */}
-                        <div className="flex flex-col sm:flex-row gap-3 justify-center items-center print:hidden">
-                            <button
-                                onClick={handlePrintPass}
-                                className="w-full sm:w-auto bg-cyan-500 hover:bg-cyan-400 text-black font-black px-6 py-3.5 rounded-xl transition-all text-xs flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/10"
-                            >
-                                <Printer className="w-4 h-4" />
-                                IMPRIMIR COMPROBANTE
-                            </button>
-                            <button
-                                onClick={handleCancelBooking}
-                                className="w-full sm:w-auto bg-rose-950/20 border border-rose-500/40 hover:bg-rose-600 hover:text-white text-rose-400 font-bold px-6 py-3.5 rounded-xl transition-all text-xs flex items-center justify-center gap-1.5"
-                            >
-                                <X className="w-4 h-4" />
-                                CANCELAR VIAJE
-                            </button>
-                            <button
-                                onClick={() => {
-                                    setMode('menu')
-                                    setPassData(null)
-                                }}
-                                className="w-full sm:w-auto bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 hover:border-zinc-700 text-zinc-400 hover:text-white font-bold px-6 py-3.5 rounded-xl transition-all text-xs"
-                            >
-                                VOLVER AL MENÚ
-                            </button>
-                        </div>
-
-                    </div>
-                )}
-
-                {/* 5. OWN TRAVEL FORM */}
-                {mode === 'own_travel' && (
-                    <div className="w-full max-w-lg bg-zinc-900/50 border border-zinc-850 rounded-3xl p-6 sm:p-8 relative shadow-2xl animate-in zoom-in-95 duration-400">
-                        <div className="absolute -top-1.5 -left-1.5 w-4 h-4 border-t-2 border-l-2 border-emerald-500" />
-                        <div className="absolute -top-1.5 -right-1.5 w-4 h-4 border-t-2 border-r-2 border-emerald-500" />
-                        <div className="absolute -bottom-1.5 -left-1.5 w-4 h-4 border-b-2 border-l-2 border-emerald-500" />
-                        <div className="absolute -bottom-1.5 -right-1.5 w-4 h-4 border-b-2 border-r-2 border-emerald-500" />
-
-                        <div className="flex justify-between items-center mb-6 pb-4 border-b border-zinc-850">
-                            <button 
-                                onClick={() => setMode('menu')}
-                                className="text-xs font-bold text-zinc-500 hover:text-white flex items-center gap-1 transition-colors uppercase"
-                            >
-                                <ArrowLeft className="w-3.5 h-3.5" /> Atrás
-                            </button>
-                            <h2 className="text-md font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                                <Car className="w-5 h-5 text-emerald-500" /> Por mi cuenta
-                            </h2>
-                        </div>
-
-                        {successMsg ? (
-                            <div className="space-y-6 py-4 text-center">
-                                <div className="w-12 h-12 bg-emerald-500/10 border border-emerald-500 text-emerald-400 rounded-full flex items-center justify-center mx-auto animate-bounce">
-                                    <Check className="w-6 h-6" />
-                                </div>
-                                <div className="space-y-2">
-                                    <h3 className="text-lg font-bold text-white uppercase">Aviso Registrado</h3>
-                                    <p className="text-xs text-zinc-400 max-w-sm mx-auto leading-relaxed">
-                                        {successMsg}
-                                    </p>
-                                    <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-3 mt-4 text-left">
-                                        <p className="text-[10px] text-amber-500 font-bold uppercase mb-1 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Aviso Importante</p>
-                                        <p className="text-xs text-amber-500/80 leading-relaxed">
-                                            Te recordamos amablemente que por tu seguridad, los únicos vehículos autorizados y monitoreados por la compañía son los de nuestra flotilla oficial. Te invitamos a tomar precauciones si viajas por otros medios.
-                                        </p>
-                                    </div>
-                                </div>
-                                <button 
-                                    onClick={() => { setSuccessMsg(''); setMode('menu'); }}
-                                    className="px-6 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-black font-black rounded-xl text-xs uppercase"
-                                >
-                                    Volver al Menú
-                                </button>
-                            </div>
-                        ) : (
-                            <form onSubmit={handleOwnTravelSubmit} className="space-y-4">
-                                <div className="space-y-1">
-                                    <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Nombre Completo</label>
-                                    <input 
-                                        type="text" 
-                                        required
-                                        placeholder="Ej. Juan Pérez M."
-                                        value={ownTravelForm.nombre_completo}
-                                        onChange={e => setOwnTravelForm({...ownTravelForm, nombre_completo: e.target.value})}
-                                        className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3 px-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                    />
-                                </div>
-
-                                <div className="space-y-1">
-                                    <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Departamento</label>
-                                    <input 
-                                        type="text" 
-                                        required
-                                        placeholder="Ej. Operaciones"
-                                        value={ownTravelForm.departamento}
-                                        onChange={e => setOwnTravelForm({...ownTravelForm, departamento: e.target.value})}
-                                        className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3 px-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                    />
-                                </div>
-
-                                <div className="space-y-1">
-                                    <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Celular (WhatsApp)</label>
-                                    <div className="relative">
-                                        <Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-655 text-zinc-600" />
-                                        <input 
-                                            type="tel" 
-                                            required
-                                            placeholder="10 dígitos (ej. 6181234567)"
-                                            value={ownTravelForm.celular_whatsapp}
-                                            onChange={e => handlePhoneChange(e.target.value, setOwnTravelForm)}
-                                            className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3 pl-10 pr-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                        />
-                                    </div>
-                                    {savedPhone && ownTravelForm.celular_whatsapp && (
-                                        <div className="text-[10px] text-zinc-500 pt-1">
-                                            📱 Número recordado · <button type="button" onClick={() => clearSavedPhone(setOwnTravelForm)} className="text-emerald-500 hover:underline">Borrarlo</button>
-                                        </div>
-                                    )}
-                                </div>
-
-                                <div className="space-y-1">
-                                    <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Fecha de Viaje</label>
-                                    <input 
-                                        type="date" 
-                                        required
-                                        value={ownTravelForm.fecha_viaje}
-                                        onChange={e => setOwnTravelForm({...ownTravelForm, fecha_viaje: e.target.value})}
-                                        className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3 px-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                    />
-                                </div>
-
-                                <div className="space-y-1">
-                                    <label className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Observaciones (Opcional)</label>
-                                    <textarea 
-                                        placeholder="Ej: Tengo cita, regreso el viernes"
-                                        rows={2}
-                                        value={ownTravelForm.observaciones}
-                                        onChange={e => setOwnTravelForm({...ownTravelForm, observaciones: e.target.value})}
-                                        className="w-full bg-zinc-950/80 border border-zinc-800 rounded-xl py-3 px-4 text-white text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-none"
-                                    />
-                                </div>
-
-                                {errorMsg && (
-                                    <div className="bg-red-500/10 border border-red-500/20 text-red-400 text-[10px] p-2.5 rounded-lg text-center font-bold">
-                                        {errorMsg}
-                                    </div>
-                                )}
-
-                                <button
-                                    type="submit"
-                                    disabled={loading}
-                                    className="w-full bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-black font-black py-3.5 rounded-xl transition-all flex items-center justify-center gap-2 text-xs shadow-lg shadow-emerald-500/10 disabled:opacity-50 mt-4"
-                                >
-                                    {loading ? 'AVISANDO...' : 'AVISAR QUE VIAJARÉ POR MI CUENTA'}
-                                    {!loading && <ArrowRight className="w-4 h-4" />}
-                                </button>
-                            </form>
-                        )}
-                    </div>
-                )}
-
-                {/* 6. DRIVER SALIDA / DURANGO-BACIS LIVE CONFIRMATION */}
-                {mode === 'driver_salida' && (
-                    <div className="w-full max-w-3xl space-y-4 animate-in fade-in duration-300">
-                        <div className="flex items-center justify-between bg-zinc-900/80 border border-zinc-800 rounded-2xl px-4 py-3">
-                            <button
-                                onClick={() => setMode('menu')}
-                                className="flex items-center gap-2 text-xs font-bold text-amber-400 hover:text-amber-300"
-                            >
-                                <ArrowLeft className="w-4 h-4" /> Volver al Menú
-                            </button>
-                            <span className="text-[10px] font-black uppercase text-zinc-400 tracking-wider">
-                                Confirmación de Salidas Durango ↔ Bacis
-                            </span>
-                        </div>
-                        <ChoferSalidasDurangoWidget darkTheme />
-                    </div>
-                )}
-
-            </main>
-
-            {/* Footer */}
-            <footer className="border-t border-zinc-900 bg-zinc-950/80 backdrop-blur-md py-4 px-6 z-10 text-center text-[9px] text-zinc-600 font-mono tracking-widest shrink-0 flex flex-col sm:flex-row justify-between items-center gap-2">
-                <span>CONEXIÓN CIFRADA / MINERA BACIS SA</span>
-                <span>DESARROLLADO PARA RECURSOS HUMANOS &copy; 2026</span>
-            </footer>
-        </div>
+        <footer className="relative z-10 border-t border-slate-900 px-6 py-3 text-[10px] text-slate-500 flex justify-between items-center">
+          <span>GRUPO BACIS • TRANSPORTE DE PERSONAL</span>
+          <span>Asistente IA: Bacita</span>
+        </footer>
+      </div>
     )
+  }
+
+  // ====================== AUTHENTICATED TRAVELER WORKSPACE ======================
+  return (
+    <div className={`min-h-screen transition-colors duration-300 ${theme.pageBg} ${theme.text} flex flex-col`}>
+      {/* Header */}
+      <header className={`sticky top-0 z-30 border-b backdrop-blur-md px-4 sm:px-6 py-3 flex items-center justify-between gap-3 ${theme.headerBg} ${theme.border}`}>
+        <div className="flex items-center gap-3 min-w-0">
+          <img src="/logo-grupo-bacis.jpg" alt="Grupo Bacis" className="h-9 w-auto rounded-lg bg-white p-0.5 shadow-sm shrink-0" />
+          <div className="min-w-0">
+            <h1 className="text-sm font-black truncate">Viajes Grupo Bacis</h1>
+            <p className={`text-[10px] truncate flex items-center gap-1.5 ${theme.muted}`}>
+              <span>{user.nombre_completo}</span>
+              <span>•</span>
+              <span className={`font-black ${canSeeAvionetaWall ? 'text-sky-400' : 'text-amber-400'}`}>
+                {canSeeAvionetaWall ? '✈️ Acceso Avioneta + Camión' : '🚌 Acceso Camión'}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Theme selector */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowThemePicker((s) => !s)}
+              className={`px-2.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 ${theme.cardBg} ${theme.border}`}
+              title="Elegir tema del chat"
+            >
+              <Palette className="w-4 h-4" />
+              <span className="hidden sm:inline">Tema</span>
+            </button>
+            {showThemePicker && (
+              <div className={`absolute right-0 mt-2 w-56 rounded-2xl border shadow-2xl p-2.5 space-y-1.5 z-50 ${theme.panelBg} ${theme.border}`}>
+                <p className={`text-[10px] font-black uppercase px-2 ${theme.muted}`}>Tema del Chat</p>
+                {Object.values(TEMAS_CHAT).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => handleChangeTheme(t.id)}
+                    className={`w-full p-2 rounded-xl flex items-center gap-2.5 text-left text-xs font-bold transition-all ${
+                      theme.id === t.id ? 'ring-2 ring-red-500 ' + theme.cardBg : 'hover:opacity-80'
+                    }`}
+                  >
+                    <span className={`w-6 h-6 rounded-lg bg-gradient-to-br ${t.swatch} border border-white/20 shrink-0`} />
+                    <div className="min-w-0">
+                      <p className="font-black text-[11px]">{t.nombre}</p>
+                      <p className={`text-[9px] truncate ${theme.muted}`}>{t.descripcion}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            className={`p-2 rounded-xl border text-xs font-bold ${theme.cardBg} ${theme.border}`}
+            title="Cerrar sesión"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Nav Tabs */}
+      <nav className={`border-b px-4 sm:px-6 py-2 flex gap-2 overflow-x-auto ${theme.headerBg} ${theme.border}`}>
+        {[
+          { id: 'muros', label: 'Muros y Salidas', icon: MessageSquare },
+          { id: 'reservar', label: 'Reservar / Aviso', icon: Calendar },
+          { id: 'boletos', label: 'Mis Boletos', icon: Ticket, badge: misSolicitudes.filter((s) => s.estatus === 'Asignado').length || undefined },
+          { id: 'privados', label: 'Privados', icon: Bell, badge: pendingInvitesCount || undefined },
+        ].map((t) => {
+          const Icon = t.icon
+          const active = mainTab === t.id
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setMainTab(t.id as any)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-black whitespace-nowrap flex items-center gap-1.5 transition-all ${
+                active ? theme.accentBg + ' shadow-sm' : theme.muted + ' hover:opacity-90'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {t.label}
+              {t.badge && (
+                <span className="px-1.5 py-0.5 rounded-full text-[9px] bg-white/25 font-black">
+                  {t.badge}
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </nav>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 pb-28 space-y-5">
+        {/* ========== TAB 1: MUROS Y CALENDARIO DE SALIDAS ========== */}
+        {mainTab === 'muros' && (
+          <div className="space-y-5">
+            {/* Special 1-trip Avioneta pass banner for Camión users */}
+            {specialAvionetaTrips.length > 0 && (
+              <div className="bg-gradient-to-r from-sky-900/90 to-cyan-900/80 border border-cyan-400/50 rounded-3xl p-4 sm:p-5 text-white shadow-xl space-y-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-cyan-300" />
+                  <h2 className="text-sm font-black uppercase tracking-wide">Pase Especial Temporal de Avioneta</h2>
+                </div>
+                <p className="text-xs text-sky-100">
+                  El administrador te autorizó acceso por única ocasión a este vuelo. Puedes entrar a su chat temporal y consultar tu boleto:
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {specialAvionetaTrips.map((v) => {
+                    const chat = chatByViaje.get(v.id_viaje)
+                    const ticket = myTicketByViaje.get(v.id_viaje)
+                    return (
+                      <div key={v.id_viaje} className="bg-black/25 border border-white/15 rounded-2xl p-3.5 space-y-2.5">
+                        <div>
+                          <p className="font-black text-sm">✈️ {v.nombre_ruta}</p>
+                          <p className="text-xs text-sky-200">{formatFechaCorta(v.fecha)} • {formatHoraCorta(v.hora)}</p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {chat && (
+                            <button
+                              onClick={() => {
+                                setActiveChat(chat)
+                                fetchChatMsgs(chat.id_chat)
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-cyan-400 text-slate-950 text-[11px] font-black flex items-center gap-1"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" /> Abrir Chat del Vuelo
+                            </button>
+                          )}
+                          {ticket ? (
+                            <button
+                              onClick={() => setPassToPrint(ticket)}
+                              className="px-3 py-1.5 rounded-xl bg-white text-slate-900 text-[11px] font-black flex items-center gap-1"
+                            >
+                              <Ticket className="w-3.5 h-3.5" /> Ver Boleto (Asiento {ticket.numero_asiento})
+                            </button>
+                          ) : (
+                            <button
+                              onClick={(e) => handleCreateReservation(e, v)}
+                              className="px-3 py-1.5 rounded-xl bg-emerald-500 text-black text-[11px] font-black"
+                            >
+                              Confirmar Solicitud
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Wall Switcher */}
+            <div className="flex flex-wrap gap-2.5">
+              {allowedWalls.map((m) => {
+                const active = muroActivo === m
+                const label = m === 'Autobús' ? 'Muro de Camiones' : m === 'Avioneta' ? 'Muro de Avionetas' : 'Muro de Camionetas'
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setMuroActivo(m)}
+                    className={`px-4 py-2.5 rounded-2xl border text-xs font-black flex items-center gap-2 transition-all ${
+                      active
+                        ? m === 'Avioneta'
+                          ? 'bg-sky-600 text-white border-sky-400 shadow-lg'
+                          : m === 'Camioneta'
+                          ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-lg'
+                          : theme.accentBg + ' border-transparent shadow-lg'
+                        : `${theme.cardBg} ${theme.border} ${theme.muted}`
+                    }`}
+                  >
+                    {m === 'Avioneta' ? <Plane className="w-4 h-4" /> : m === 'Camioneta' ? <Car className="w-4 h-4" /> : <Bus className="w-4 h-4" />}
+                    {label}
+                  </button>
+                )
+              })}
+              {!canSeeAvionetaWall && (
+                <span className={`px-3 py-2.5 rounded-2xl border border-dashed text-[11px] font-bold flex items-center gap-1.5 opacity-60 ${theme.border} ${theme.muted}`}>
+                  <Lock className="w-3.5 h-3.5" /> Avionetas: solo con invitación
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              {/* Calendario de Próximas Salidas del Muro */}
+              <div className={`rounded-3xl border p-4 space-y-3 h-fit ${theme.panelBg} ${theme.border}`}>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-black uppercase tracking-wider flex items-center gap-1.5">
+                    <Calendar className="w-4 h-4 text-red-500" /> Próximas Salidas
+                  </h3>
+                  <span className={`text-[10px] font-bold ${theme.muted}`}>{wallViajes.length}</span>
+                </div>
+
+                {wallViajes.length === 0 ? (
+                  <p className={`text-xs py-6 text-center ${theme.muted}`}>Sin salidas programadas próximas en este muro.</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {wallViajes.map((v) => {
+                      const libres = Math.max(0, (v.capacidad_total || 0) - (ocupadosMap[v.id_viaje] || 0))
+                      const chat = chatByViaje.get(v.id_viaje)
+                      const myTicket = myTicketByViaje.get(v.id_viaje)
+                      return (
+                        <div key={v.id_viaje} className={`rounded-2xl border p-3 space-y-2 ${theme.cardBg} ${theme.border}`}>
+                          <div className="flex justify-between items-start gap-2">
+                            <p className="font-black text-xs">{v.nombre_ruta}</p>
+                            <span className={`text-[9px] font-black px-2 py-0.5 rounded-full shrink-0 ${libres > 0 ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
+                              {libres} libres
+                            </span>
+                          </div>
+                          <div className={`flex items-center gap-3 text-[11px] font-bold ${theme.muted}`}>
+                            <span className="flex items-center gap-1"><Calendar className="w-3 h-3" /> {formatFechaCorta(v.fecha)}</span>
+                            <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {formatHoraCorta(v.hora)}</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {myTicket ? (
+                              <button
+                                onClick={() => setPassToPrint(myTicket)}
+                                className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[10px] font-black flex items-center gap-1"
+                              >
+                                <Ticket className="w-3 h-3" /> Boleto #{myTicket.numero_asiento}
+                              </button>
+                            ) : (
+                              <button
+                                onClick={(e) => {
+                                  setReqTipo(muroFromVehiculo(v.tipo_vehiculo))
+                                  setReqFecha(v.fecha)
+                                  handleCreateReservation(e, v)
+                                }}
+                                className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black ${theme.accentBg}`}
+                              >
+                                Solicitar Lugar
+                              </button>
+                            )}
+                            {chat && (
+                              <button
+                                onClick={() => {
+                                  setActiveChat(chat)
+                                  fetchChatMsgs(chat.id_chat)
+                                }}
+                                className={`px-2.5 py-1.5 rounded-xl border text-[10px] font-black flex items-center gap-1 ${theme.panelBg} ${theme.border}`}
+                              >
+                                <MessageSquare className="w-3 h-3" /> {chat.estatus === 'Abierto' ? 'Chat Temporal' : 'Ver Chat'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {reqStatus && (
+                  <div className={`p-3 rounded-xl text-[11px] font-bold ${reqStatus.ok ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-red-500/20 text-red-300 border border-red-500/40'}`}>
+                    {reqStatus.msg}
+                  </div>
+                )}
+              </div>
+
+              {/* Feed de Publicaciones del Muro */}
+              <div className="lg:col-span-2 space-y-3">
+                <h3 className="text-xs font-black uppercase tracking-wider px-1">
+                  Avisos y Listas — {muroActivo === 'Autobús' ? 'Camiones' : muroActivo === 'Avioneta' ? 'Avionetas' : 'Camionetas'}
+                </h3>
+                {wallPosts.length === 0 ? (
+                  <div className={`rounded-3xl border border-dashed p-12 text-center text-xs font-bold ${theme.border} ${theme.muted}`}>
+                    El administrador aún no publica avisos en este muro. Revisa las próximas salidas a la izquierda o pregúntale a Bacita.
+                  </div>
+                ) : (
+                  wallPosts.map((p) => {
+                    const v = p.id_viaje ? viajeById.get(p.id_viaje) : null
+                    const chat = p.id_viaje ? chatByViaje.get(p.id_viaje) : null
+                    return (
+                      <article
+                        key={p.id_post}
+                        className={`rounded-3xl border p-4 sm:p-5 space-y-2.5 shadow-md ${theme.panelBg} ${
+                          p.fijado ? 'border-amber-400/70' : theme.border
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-red-600/20 text-red-400">
+                              {p.tipo_post === 'lista_pasajeros' ? 'Lista de Pasajeros' : p.tipo_post === 'viaje' ? 'Viaje' : 'Aviso'}
+                            </span>
+                            {p.fijado && (
+                              <span className="text-[10px] font-black text-amber-400 flex items-center gap-1">
+                                <Pin className="w-3 h-3" /> Fijado
+                              </span>
+                            )}
+                          </div>
+                          <span className={`text-[10px] ${theme.muted}`}>
+                            {new Date(p.creado_el).toLocaleDateString('es-MX')}
+                          </span>
+                        </div>
+                        {p.titulo && <h4 className="font-black text-base">{p.titulo}</h4>}
+                        <p className="text-xs whitespace-pre-wrap leading-relaxed opacity-90">{p.contenido}</p>
+                        {(v || chat) && (
+                          <div className={`flex flex-wrap items-center justify-between gap-2 pt-2 border-t ${theme.border}`}>
+                            {v && (
+                              <span className={`text-[11px] font-bold ${theme.accentText}`}>
+                                {v.nombre_ruta} • {formatFechaCorta(v.fecha)} {formatHoraCorta(v.hora)}
+                              </span>
+                            )}
+                            {chat && (
+                              <button
+                                onClick={() => {
+                                  setActiveChat(chat)
+                                  fetchChatMsgs(chat.id_chat)
+                                }}
+                                className={`px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1.5 ${theme.accentBg}`}
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" /> Entrar al Chat Temporal
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </article>
+                    )
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ========== TAB 2: RESERVAR / VIAJE POR CUENTA PROPIA ========== */}
+        {mainTab === 'reservar' && (
+          <div className={`max-w-xl mx-auto rounded-3xl border p-6 space-y-5 shadow-xl ${theme.panelBg} ${theme.border}`}>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setReserveSubMode('solicitud')
+                  setReqStatus(null)
+                }}
+                className={`py-2.5 rounded-xl text-xs font-black border ${
+                  reserveSubMode === 'solicitud' ? theme.accentBg + ' border-transparent' : theme.cardBg + ' ' + theme.border
+                }`}
+              >
+                Solicitar Asiento
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReserveSubMode('cuenta_propia')
+                  setReqStatus(null)
+                }}
+                className={`py-2.5 rounded-xl text-xs font-black border ${
+                  reserveSubMode === 'cuenta_propia' ? 'bg-emerald-600 text-white border-transparent' : theme.cardBg + ' ' + theme.border
+                }`}
+              >
+                Viajaré por mi cuenta
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateReservation} className="space-y-4">
+              <div className={`rounded-2xl border p-3 text-xs space-y-0.5 ${theme.cardBg} ${theme.border}`}>
+                <p className="font-black">{user.nombre_completo}</p>
+                <p className={theme.muted}>{user.departamento} • {user.telefono}</p>
+              </div>
+
+              {reserveSubMode === 'solicitud' && (
+                <div>
+                  <label className={`text-[10px] font-black uppercase ${theme.muted}`}>Unidad</label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-1">
+                    {allowedWalls.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setReqTipo(m)}
+                        className={`py-2.5 px-2 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 ${
+                          reqTipo === m ? theme.accentBg + ' border-transparent' : theme.cardBg + ' ' + theme.border
+                        }`}
+                      >
+                        {m === 'Avioneta' ? <Plane className="w-3.5 h-3.5" /> : m === 'Camioneta' ? <Car className="w-3.5 h-3.5" /> : <Bus className="w-3.5 h-3.5" />}
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className={`text-[10px] font-black uppercase ${theme.muted}`}>Fecha de Viaje</label>
+                <input
+                  type="date"
+                  required
+                  value={reqFecha}
+                  onChange={(e) => setReqFecha(e.target.value)}
+                  className={`w-full mt-1 p-3 rounded-xl border text-xs font-bold ${theme.inputBg} ${theme.border}`}
+                />
+              </div>
+
+              <div>
+                <label className={`text-[10px] font-black uppercase ${theme.muted}`}>Notas / Observaciones (opcional)</label>
+                <textarea
+                  rows={2}
+                  value={reqNota}
+                  onChange={(e) => setReqNota(e.target.value)}
+                  placeholder="Ej. Llevo herramienta, regreso el viernes..."
+                  className={`w-full mt-1 p-3 rounded-xl border text-xs ${theme.inputBg} ${theme.border}`}
+                />
+              </div>
+
+              {reqStatus && (
+                <div className={`p-3 rounded-xl text-xs font-bold ${reqStatus.ok ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-red-500/20 text-red-300 border border-red-500/40'}`}>
+                  {reqStatus.msg}
+                </div>
+              )}
+
+              <button type="submit" disabled={reqSaving} className={`w-full py-3.5 rounded-xl font-black text-xs ${theme.accentBg}`}>
+                {reqSaving ? 'GUARDANDO...' : reserveSubMode === 'cuenta_propia' ? 'REGISTRAR AVISO DE VIAJE PROPIO' : 'ENVIAR SOLICITUD DE VIAJE'}
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* ========== TAB 3: MIS BOLETOS ========== */}
+        {mainTab === 'boletos' && (
+          <div className="space-y-4">
+            <h2 className="text-sm font-black uppercase tracking-wider flex items-center gap-2">
+              <Ticket className="w-4 h-4 text-red-500" /> Mis Reservaciones y Boletos
+            </h2>
+            {misSolicitudes.length === 0 ? (
+              <div className={`rounded-3xl border border-dashed p-10 text-center text-xs font-bold ${theme.border} ${theme.muted}`}>
+                Todavía no tienes reservaciones registradas con tu número.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {misSolicitudes.map((sol) => {
+                  const v = sol.viajes
+                  const isAssigned = sol.estatus === 'Asignado' && v
+                  return (
+                    <div key={sol.id_solicitud} className={`rounded-3xl border p-4 space-y-3 shadow-md ${theme.panelBg} ${theme.border}`}>
+                      <div className="flex justify-between items-start gap-2">
+                        <div>
+                          <span
+                            className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
+                              isAssigned
+                                ? 'bg-emerald-500/20 text-emerald-400'
+                                : sol.estatus === 'Cancelado'
+                                ? 'bg-rose-500/20 text-rose-400'
+                                : 'bg-amber-500/20 text-amber-400'
+                            }`}
+                          >
+                            {sol.estatus}
+                          </span>
+                          <h3 className="font-black text-sm mt-1">{v?.nombre_ruta || sol.tipo_vehiculo}</h3>
+                          <p className={`text-[11px] ${theme.muted}`}>
+                            {formatFechaCorta(v?.fecha || sol.fecha_sugerida)} {v?.hora ? `• ${formatHoraCorta(v.hora)}` : ''}
+                          </p>
+                        </div>
+                        {isAssigned && (
+                          <div className={`px-3 py-1.5 rounded-2xl text-center border ${theme.cardBg} ${theme.border}`}>
+                            <span className={`text-[9px] block ${theme.muted}`}>Asiento</span>
+                            <span className="text-lg font-black text-amber-400">{sol.numero_asiento || 'S/A'}</span>
+                          </div>
+                        )}
+                      </div>
+                      {isAssigned && (
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            onClick={() => setPassToPrint(sol)}
+                            className={`flex-1 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 ${theme.accentBg}`}
+                          >
+                            <Printer className="w-3.5 h-3.5" /> Ver / Imprimir Boleto
+                          </button>
+                          <button
+                            onClick={() => handleCancelBooking(sol)}
+                            className="px-3 py-2 rounded-xl border border-rose-500/40 text-rose-400 text-xs font-bold"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ========== TAB 4: INVITACIONES PRIVADAS (AVIONETA) ========== */}
+        {mainTab === 'privados' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="space-y-3">
+              <h2 className="text-sm font-black uppercase tracking-wider flex items-center gap-2">
+                <Bell className="w-4 h-4 text-sky-400" /> Mis Invitaciones Privadas
+              </h2>
+              {invitaciones.length === 0 ? (
+                <div className={`rounded-3xl border border-dashed p-10 text-center text-xs font-bold ${theme.border} ${theme.muted}`}>
+                  No tienes invitaciones privadas por el momento.
+                </div>
+              ) : (
+                invitaciones.map((inv) => {
+                  const v = viajeById.get(inv.id_viaje)
+                  return (
+                    <div
+                      key={inv.id_invitacion}
+                      onClick={() => {
+                        setActiveInvite(inv)
+                        fetchInviteMsgs(inv.id_invitacion)
+                      }}
+                      className={`cursor-pointer rounded-3xl border p-4 space-y-3 ${theme.panelBg} ${
+                        activeInvite?.id_invitacion === inv.id_invitacion ? 'border-sky-400' : theme.border
+                      }`}
+                    >
+                      <div className="flex justify-between items-center">
+                        <span className="text-[10px] font-black text-sky-400 uppercase flex items-center gap-1">
+                          <Plane className="w-3.5 h-3.5" /> Invitación Especial
+                        </span>
+                        <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
+                          inv.estatus === 'Aceptada' ? 'bg-emerald-500/20 text-emerald-400' : inv.estatus === 'Rechazada' ? 'bg-rose-500/20 text-rose-400' : 'bg-amber-500/20 text-amber-400'
+                        }`}>
+                          {inv.estatus}
+                        </span>
+                      </div>
+                      {v && (
+                        <p className="font-black text-sm">
+                          {v.nombre_ruta} — {formatFechaCorta(v.fecha)} {formatHoraCorta(v.hora)}
+                        </p>
+                      )}
+                      <p className="text-xs opacity-90">{inv.mensaje}</p>
+                      {inv.estatus === 'Pendiente' && (
+                        <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            onClick={() => handleRespondInvite(inv, 'Aceptada')}
+                            className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Sí tomo el lugar
+                          </button>
+                          <button
+                            onClick={() => handleRespondInvite(inv, 'Rechazada')}
+                            className="flex-1 py-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white text-xs font-black flex items-center justify-center gap-1"
+                          >
+                            <XCircle className="w-3.5 h-3.5" /> No puedo
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+
+            <div className={`rounded-3xl border flex flex-col h-[380px] overflow-hidden ${theme.panelBg} ${theme.border}`}>
+              <div className={`px-4 py-3 border-b text-xs font-black ${theme.headerBg} ${theme.border}`}>
+                {activeInvite ? 'Chat Privado con Transporte' : 'Selecciona una invitación para abrir chat privado'}
+              </div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-2">
+                {inviteMsgs.map((m) => (
+                  <div key={m.id_msg} className={`flex ${m.es_admin ? 'justify-start' : 'justify-end'}`}>
+                    <div className={`max-w-[82%] px-3 py-2 rounded-2xl text-xs ${m.es_admin ? theme.bubbleAdmin : theme.bubbleOwn}`}>
+                      <p className="text-[9px] font-black opacity-75">{m.autor_nombre}</p>
+                      <p>{m.mensaje}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {activeInvite && (
+                <form onSubmit={handleSendInviteChatMsg} className={`p-3 border-t flex gap-2 ${theme.border}`}>
+                  <input
+                    type="text"
+                    value={newInviteMsg}
+                    onChange={(e) => setNewInviteMsg(e.target.value)}
+                    placeholder="Escribe una duda o comentario..."
+                    className={`flex-1 px-3 py-2 rounded-xl border text-xs ${theme.inputBg} ${theme.border}`}
+                  />
+                  <button type="submit" className={`px-3.5 py-2 rounded-xl text-xs font-black ${theme.accentBg}`}>
+                    <Send className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* ====================== TEMPORARY TRIP CHAT MODAL ====================== */}
+      {activeChat && (
+        <div className="fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-6">
+          <div className={`w-full max-w-2xl h-[82vh] rounded-3xl border shadow-2xl flex flex-col overflow-hidden ${theme.panelBg} ${theme.border}`}>
+            {/* Chat Header + Pinned Ticket */}
+            <div className={`px-4 py-3 border-b space-y-2 ${theme.headerBg} ${theme.border}`}>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-red-600/20 text-red-400">
+                    Chat Temporal • {activeChat.estatus}
+                  </span>
+                  <h3 className="font-black text-sm mt-1">{activeChat.titulo}</h3>
+                  {activeChat.descripcion && <p className={`text-[11px] ${theme.muted}`}>{activeChat.descripcion}</p>}
+                </div>
+                <button onClick={() => setActiveChat(null)} className={`p-1.5 rounded-xl hover:bg-black/15 ${theme.muted}`}>
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              {myTicketByViaje.get(activeChat.id_viaje) && (
+                <div className="bg-emerald-600/20 border border-emerald-500/40 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-emerald-300 flex items-center gap-1.5">
+                    <Armchair className="w-4 h-4" /> Tu boleto: Asiento #{myTicketByViaje.get(activeChat.id_viaje).numero_asiento}
+                  </span>
+                  <button
+                    onClick={() => setPassToPrint(myTicketByViaje.get(activeChat.id_viaje))}
+                    className="px-3 py-1 rounded-lg bg-emerald-500 text-black text-[10px] font-black"
+                  >
+                    Abrir Boleto
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Messages */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {chatMsgs.length === 0 ? (
+                <p className={`text-center text-xs py-12 ${theme.muted}`}>Sé el primero en comentar en este viaje.</p>
+              ) : (
+                chatMsgs.map((m) => {
+                  const isMine = m.autor_id === user.id_usuario
+                  return (
+                    <div key={m.id_mensaje} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
+                      <div className={`max-w-[80%] px-3.5 py-2 rounded-2xl text-xs shadow-xs ${m.es_admin ? theme.bubbleAdmin : isMine ? theme.bubbleOwn : theme.bubbleOther}`}>
+                        <p className="text-[9px] font-black opacity-80 mb-0.5">{m.autor_nombre}</p>
+                        <p className="whitespace-pre-wrap">{m.mensaje}</p>
+                      </div>
+                    </div>
+                  )
+                })
+              )}
+              <div ref={chatEndRef} />
+            </div>
+
+            {/* Input */}
+            {activeChat.estatus === 'Abierto' ? (
+              <form onSubmit={handleSendChatMessage} className={`p-3 border-t flex gap-2 ${theme.headerBg} ${theme.border}`}>
+                <input
+                  type="text"
+                  value={newChatMsg}
+                  onChange={(e) => setNewChatMsg(e.target.value)}
+                  placeholder="Escribe un comentario en el chat del viaje..."
+                  className={`flex-1 px-3.5 py-2.5 rounded-xl border text-xs ${theme.inputBg} ${theme.border}`}
+                />
+                <button type="submit" className={`px-4 py-2.5 rounded-xl text-xs font-black flex items-center gap-1.5 ${theme.accentBg}`}>
+                  <Send className="w-3.5 h-3.5" /> Enviar
+                </button>
+              </form>
+            ) : (
+              <div className={`p-3 text-center text-xs font-bold border-t ${theme.muted} ${theme.border}`}>
+                Este chat temporal fue archivado por el administrador.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Floating Compact Gemini AI Assistant: BACITA */}
+      <BacitaNpcWidget user={user} theme={theme} />
+    </div>
+  )
 }
