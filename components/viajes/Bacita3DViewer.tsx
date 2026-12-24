@@ -83,7 +83,7 @@ export default function Bacita3DViewer({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = 1.1
+    renderer.toneMappingExposure = 0.88
     renderer.setClearColor(0x000000, 0)
 
     const width = Math.max(container.clientWidth, 120)
@@ -99,28 +99,52 @@ export default function Bacita3DViewer({
     const pmrem = new THREE.PMREMGenerator(renderer)
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
     scene.environment = envTex
+    scene.environmentIntensity = 0.45
 
-    // Camera framed comfortably so Bacita's waving hand never clips
-    const camera = new THREE.PerspectiveCamera(closeup ? 28 : 30, width / height, 0.05, 50)
+    // Camera framed cleanly on full-body free-standing Bacita with room for waving hand
+    const camera = new THREE.PerspectiveCamera(closeup ? 28 : 28, width / height, 0.05, 50)
     if (closeup) {
-      camera.position.set(0, 0.72, 1.05)
+      camera.position.set(0, 0.72, 1.08)
       camera.lookAt(0, 0.70, 0)
     } else {
-      camera.position.set(0, 0.58, 2.30)
-      camera.lookAt(0, 0.51, 0)
+      camera.position.set(0, 0.56, 2.38)
+      camera.lookAt(0, 0.49, 0)
     }
 
-    const hemi = new THREE.HemisphereLight(0xffffff, 0x334155, 0.95)
+    // Balanced cinematic lighting (rich colors, no blown-out highlights on shirt/logo)
+    const hemi = new THREE.HemisphereLight(0xfff8f0, 0x1e293b, 0.55)
     scene.add(hemi)
-    const keyLight = new THREE.DirectionalLight(0xfffaf2, 1.55)
-    keyLight.position.set(1.6, 2.4, 2.2)
+    const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.15)
+    keyLight.position.set(1.6, 2.2, 2.4)
     scene.add(keyLight)
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.8)
-    fillLight.position.set(-1.8, 1.2, 1.5)
+    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.48)
+    fillLight.position.set(-1.8, 1.1, 1.6)
     scene.add(fillLight)
-    const rimLight = new THREE.DirectionalLight(0xffedd5, 0.65)
-    rimLight.position.set(0, 2.0, -2.0)
+    const rimLight = new THREE.DirectionalLight(0xffedd5, 0.55)
+    rimLight.position.set(0, 1.9, -2.0)
     scene.add(rimLight)
+
+    // Subtle soft ground shadow ellipse so she looks grounded on the screen
+    const shadowCanvas = document.createElement('canvas')
+    shadowCanvas.width = 128
+    shadowCanvas.height = 128
+    const sCtx = shadowCanvas.getContext('2d')
+    if (sCtx) {
+      const grad = sCtx.createRadialGradient(64, 64, 6, 64, 64, 58)
+      grad.addColorStop(0, 'rgba(0,0,0,0.42)')
+      grad.addColorStop(0.55, 'rgba(0,0,0,0.18)')
+      grad.addColorStop(1, 'rgba(0,0,0,0)')
+      sCtx.fillStyle = grad
+      sCtx.fillRect(0, 0, 128, 128)
+    }
+    const shadowTex = new THREE.CanvasTexture(shadowCanvas)
+    const shadowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.56, 0.34),
+      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
+    )
+    shadowPlane.rotation.x = -Math.PI / 2
+    shadowPlane.position.set(0, 0.002, 0)
+    scene.add(shadowPlane)
 
     const rootGroup = new THREE.Group()
     scene.add(rootGroup)
@@ -390,6 +414,7 @@ export default function Bacita3DViewer({
       window.removeEventListener('pointermove', onPointerMove)
       resizeObserver.disconnect()
       envTex?.dispose?.()
+      shadowTex?.dispose?.()
       pmrem?.dispose?.()
       renderer?.dispose?.()
     }

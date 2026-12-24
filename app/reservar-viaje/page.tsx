@@ -1556,7 +1556,13 @@ export default function ReservarViajePortal() {
       )}
 
       {/* Floating Compact Gemini AI Assistant: BACITA */}
-      <BacitaNpcWidget user={user} theme={theme} />
+      <BacitaNpcWidget
+        user={user}
+        theme={theme}
+        pendingInvitesCount={pendingInvitesCount}
+        upcomingTripsCount={viajes.filter((v) => muroFromVehiculo(v.tipo_vehiculo) !== 'Avioneta' || canSeeAvionetaWall || specialFlightIds.has(v.id_viaje)).length}
+        onQuickNavigate={(tab) => setMainTab(tab)}
+      />
     </div>
   )
 }
