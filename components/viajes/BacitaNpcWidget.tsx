@@ -45,8 +45,11 @@ export default function BacitaNpcWidget({
   const [mood3D, setMood3D] = useState<Bacita3DMood>('saludo')
   const [use3D, setUse3D] = useState(true)
   const [modelLoaded, setModelLoaded] = useState(false)
-  const [tipText, setTipText] = useState(
+  const [liveSummary, setLiveSummary] = useState(
     quickTip || `¡Hola ${user.nombre_completo.split(' ')[0]}! Pregúntame por las próximas salidas.`
+  )
+  const [tipText, setTipText] = useState(
+    quickTip || `¡Hola ${user.nombre_completo.split(' ')[0]}! Mi nombre es Bacita.`
   )
   const [messages, setMessages] = useState<BacitaMessage[]>([
     {
@@ -77,11 +80,28 @@ export default function BacitaNpcWidget({
 
   // Greet smoothly on mount, then settle into relaxed idle
   useEffect(() => {
-    triggerTemporary3DMood('saludo', 4000)
+    triggerTemporary3DMood('saludo', 4200)
     return () => {
       if (moodTimerRef.current) clearTimeout(moodTimerRef.current)
     }
   }, [])
+
+  // Periodically introduce herself & wave gently when minimized
+  useEffect(() => {
+    if (open) return
+    let toggle = false
+    const timer = setInterval(() => {
+      toggle = !toggle
+      if (toggle) {
+        setTipText('¡Hola! Mi nombre es Bacita 😊 Pregúntame por los viajes.')
+        setShowBubble(true)
+        triggerTemporary3DMood('saludo', 3600)
+      } else {
+        setTipText(liveSummary)
+      }
+    }, 22000)
+    return () => clearInterval(timer)
+  }, [open, liveSummary])
 
   // Fetch compact AI departure summary on mount without blocking UI
   useEffect(() => {
@@ -101,6 +121,7 @@ export default function BacitaNpcWidget({
         if (!res.ok) return
         const data = await res.json()
         if (active && data.reply) {
+          setLiveSummary(data.reply)
           setTipText(data.reply)
           if (data.mood) setMood(data.mood)
         }
@@ -194,13 +215,10 @@ export default function BacitaNpcWidget({
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className={`text-xs font-black tracking-wide ${theme.text}`}>Bacita IA</span>
+                  <span className={`text-xs font-black tracking-wide ${theme.text}`}>Bacita</span>
                   <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-red-600 text-white flex items-center gap-0.5">
                     <Sparkles className="w-2.5 h-2.5" /> Gemini
                   </span>
-                  {use3D && modelLoaded && (
-                    <span className="text-[8px] font-black px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-400">3D</span>
-                  )}
                 </div>
                 <p className={`text-[10px] truncate ${theme.muted}`}>
                   {mood3D === 'pensando'
@@ -351,10 +369,10 @@ export default function BacitaNpcWidget({
               triggerTemporary3DMood('saludo', 3000)
             }}
             className="group relative flex flex-col items-center hover:scale-[1.03] transition-transform focus:outline-none"
-            title="Hablar con Bacita 3D IA"
+            title="Hablar con Bacita"
           >
             {use3D ? (
-              <div className="w-[108px] h-[155px] sm:w-[128px] sm:h-[180px] relative drop-shadow-[0_10px_20px_rgba(0,0,0,0.45)]">
+              <div className="w-[126px] h-[170px] sm:w-[148px] sm:h-[200px] relative drop-shadow-[0_10px_22px_rgba(0,0,0,0.5)]">
                 {!modelLoaded && (
                   <div className="w-16 h-16 rounded-full bg-white border-[3px] border-red-600 shadow-xl overflow-hidden absolute bottom-2 right-2">
                     <img
@@ -385,7 +403,7 @@ export default function BacitaNpcWidget({
 
             <span className="-mt-3 px-2.5 py-0.5 rounded-full bg-red-600 text-white text-[9px] font-black tracking-wide shadow-lg whitespace-nowrap flex items-center gap-0.5 relative z-10">
               {showBubble ? <MessageCircle className="w-2.5 h-2.5" /> : <ChevronUp className="w-2.5 h-2.5" />}
-              Bacita 3D
+              Bacita
             </span>
           </button>
         </div>

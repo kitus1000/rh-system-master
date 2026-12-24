@@ -12,7 +12,7 @@ interface Bacita3DViewerProps {
   className?: string
   closeup?: boolean
   onLoadSuccess?: () => void
-  onLoadError?: () => void
+  onLoadError?: (reason?: string) => void
 }
 
 type BoneState = {
@@ -68,7 +68,6 @@ export default function Bacita3DViewer({
     let disposed = false
     let rafId = 0
 
-    // Setup renderer with graceful WebGL fallback
     let renderer: any
     try {
       renderer = new THREE.WebGLRenderer({
@@ -76,15 +75,15 @@ export default function Bacita3DViewer({
         alpha: true,
         powerPreference: 'high-performance',
       })
-    } catch {
-      onLoadErrorRef.current?.()
+    } catch (e: any) {
+      onLoadErrorRef.current?.(e?.message || 'WebGL unavailable')
       return
     }
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = 1.08
+    renderer.toneMappingExposure = 1.1
     renderer.setClearColor(0x000000, 0)
 
     const width = Math.max(container.clientWidth, 120)
@@ -101,26 +100,25 @@ export default function Bacita3DViewer({
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
     scene.environment = envTex
 
-    // Camera framed nicely on Bacita (either waist-up/closeup or full body)
+    // Camera framed comfortably so Bacita's waving hand never clips
     const camera = new THREE.PerspectiveCamera(closeup ? 28 : 30, width / height, 0.05, 50)
     if (closeup) {
       camera.position.set(0, 0.72, 1.05)
       camera.lookAt(0, 0.70, 0)
     } else {
-      camera.position.set(0, 0.62, 2.08)
-      camera.lookAt(0, 0.54, 0)
+      camera.position.set(0, 0.58, 2.30)
+      camera.lookAt(0, 0.51, 0)
     }
 
-    // Balanced studio lighting so red vest + white shirt + logo look vibrant
-    const hemi = new THREE.HemisphereLight(0xffffff, 0x334155, 0.9)
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x334155, 0.95)
     scene.add(hemi)
-    const keyLight = new THREE.DirectionalLight(0xfffaf2, 1.5)
+    const keyLight = new THREE.DirectionalLight(0xfffaf2, 1.55)
     keyLight.position.set(1.6, 2.4, 2.2)
     scene.add(keyLight)
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.75)
+    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.8)
     fillLight.position.set(-1.8, 1.2, 1.5)
     scene.add(fillLight)
-    const rimLight = new THREE.DirectionalLight(0xffedd5, 0.6)
+    const rimLight = new THREE.DirectionalLight(0xffedd5, 0.65)
     rimLight.position.set(0, 2.0, -2.0)
     scene.add(rimLight)
 
@@ -143,7 +141,6 @@ export default function Bacita3DViewer({
       if (!state) return
       tmpEuler.set(rx, ry, rz, 'XYZ')
       tmpDeltaWorldQ.setFromEuler(tmpEuler)
-      // deltaWorld * restWorld rotates around the viewer's anatomical world X/Y/Z axes
       tmpTargetWorldQ.copy(tmpDeltaWorldQ).multiply(state.restWorldQ)
       tmpTargetLocalQ.copy(state.parentRestWorldQInv).multiply(tmpTargetWorldQ)
 
@@ -156,12 +153,11 @@ export default function Bacita3DViewer({
 
     const loader = new GLTFLoader()
     loader.load(
-      '/bacita/bacita.glb',
+      '/bacita/bacita.glb?v=2',
       (gltf: any) => {
         if (disposed) return
         const model = gltf.scene
 
-        // Center model at origin with feet on y=0
         const box = new THREE.Box3().setFromObject(model)
         const size = new THREE.Vector3()
         const center = new THREE.Vector3()
@@ -175,7 +171,6 @@ export default function Bacita3DViewer({
         model.traverse((obj: any) => {
           if (obj.isMesh && obj.material) {
             obj.frustumCulled = false
-            // Make sure textures stay crisp
             if (obj.material.map) {
               obj.material.map.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 4)
             }
@@ -185,31 +180,30 @@ export default function Bacita3DViewer({
         rootGroup.add(model)
         rootGroup.updateMatrixWorld(true)
 
-        // Ensure Bacita faces the camera (+Z) based on her LeftArm vs RightArm world X
+        // Ensure Bacita faces the camera (+Z)
         let leftArmNode: any = null
         let rightArmNode: any = null
         model.traverse((obj: any) => {
-          const n = String(obj.name || '')
-          if (n.endsWith('LeftArm')) leftArmNode = obj
-          if (n.endsWith('RightArm')) rightArmNode = obj
+          const clean = String(obj.name || '').replace(/[:_\s]/g, '')
+          if (clean.endsWith('LeftArm')) leftArmNode = obj
+          if (clean.endsWith('RightArm')) rightArmNode = obj
         })
         if (leftArmNode && rightArmNode) {
           const lp = new THREE.Vector3()
           const rp = new THREE.Vector3()
           leftArmNode.getWorldPosition(lp)
           rightArmNode.getWorldPosition(rp)
-          // When facing +Z (viewer), character's LEFT arm is at +X and RIGHT arm is at -X
           if (lp.x < rp.x) {
             rootGroup.rotation.y = Math.PI
             rootGroup.updateMatrixWorld(true)
           }
         }
 
-        // Capture rest quaternions for procedural Mixamo animation
+        // Capture rest quaternions (NOTE: Three.js GLTFLoader strips ':' from 'mixamorig:Bone'!)
         model.traverse((obj: any) => {
-          if (!obj.isBone && !String(obj.name || '').startsWith('mixamorig')) return
+          const clean = String(obj.name || '').replace(/[:_\s]/g, '')
           for (const boneKey of ANIM_BONES) {
-            if (obj.name === `mixamorig:${boneKey}` || obj.name === boneKey) {
+            if (clean === `mixamorig${boneKey}` || clean === boneKey) {
               const restWorldQ = new THREE.Quaternion()
               obj.getWorldQuaternion(restWorldQ)
               const parentWorldQ = new THREE.Quaternion()
@@ -227,7 +221,6 @@ export default function Bacita3DViewer({
           }
         })
 
-        // If user later replaces bacita.glb with embedded AnimationClips, support them automatically!
         if (gltf.animations && gltf.animations.length > 0) {
           mixer = new THREE.AnimationMixer(model)
           for (const clip of gltf.animations) {
@@ -244,12 +237,12 @@ export default function Bacita3DViewer({
       },
       undefined,
       (err: any) => {
-        console.warn('Error loading Bacita 3D GLB:', err)
-        if (!disposed) onLoadErrorRef.current?.()
+        const msg = err?.message || String(err)
+        console.warn('Error loading Bacita 3D GLB:', msg)
+        if (!disposed) onLoadErrorRef.current?.(msg)
       }
     )
 
-    // Pointer tracking for subtle lively head look
     const onPointerMove = (e: PointerEvent) => {
       const nx = (e.clientX / Math.max(window.innerWidth, 1)) * 2 - 1
       const ny = (e.clientY / Math.max(window.innerHeight, 1)) * 2 - 1
@@ -258,7 +251,6 @@ export default function Bacita3DViewer({
     }
     window.addEventListener('pointermove', onPointerMove, { passive: true })
 
-    // Resize observer
     const resizeObserver = new ResizeObserver(() => {
       if (!container || disposed) return
       const w = Math.max(container.clientWidth, 100)
@@ -281,10 +273,10 @@ export default function Bacita3DViewer({
       elapsed += dt
 
       const m = moodRef.current
-      const blend = 1 - Math.exp(-6.5 * dt)
+      const blend = 1 - Math.exp(-7.0 * dt)
 
-      // Subtle breathing float on root group
-      rootGroup.position.y = Math.sin(elapsed * 2.1) * 0.006
+      // Subtle breathing bob
+      rootGroup.position.y = Math.sin(elapsed * 2.2) * 0.008
 
       if (mixer && Object.keys(embeddedActions).length > 0) {
         const matchKey =
@@ -301,93 +293,88 @@ export default function Bacita3DViewer({
       } else if (Object.keys(boneMap).length > 0) {
         const px = pointerRef.current.x
         const py = pointerRef.current.y
-        const breath = Math.sin(elapsed * 2.1)
-        const sway = Math.sin(elapsed * 1.1)
-
-        // Subtle head follow bias
+        const breath = Math.sin(elapsed * 2.2)
+        const sway = Math.sin(elapsed * 1.15)
         const lookYaw = THREE.MathUtils.clamp(-px * 0.16, -0.18, 0.18)
         const lookPitch = THREE.MathUtils.clamp(py * 0.08, -0.09, 0.09)
 
         if (m === 'saludo') {
-          // Warm friendly waving with right hand raised!
-          const wave = Math.sin(elapsed * 7.2)
+          // Verified Pixar-style open friendly wave!
+          const wave = Math.sin(elapsed * 7.0)
           applyGoal('Hips', 0, 0.04, sway * 0.015, blend)
-          applyGoal('Spine', 0, 0.04, 0, blend)
-          applyGoal('Spine1', 0.02 + breath * 0.015, 0.04, 0, blend)
-          applyGoal('Spine2', 0.02, 0.05, 0.02, blend)
-          applyGoal('Neck', 0.02, lookYaw * 0.4, -0.04, blend)
-          applyGoal('Head', lookPitch * 0.5 - 0.02, lookYaw * 0.55 + 0.05, -0.06 + wave * 0.03, blend)
+          applyGoal('Spine', 0, 0.02, 0, blend)
+          applyGoal('Spine1', 0.01 + breath * 0.015, 0.03, 0, blend)
+          applyGoal('Spine2', 0.01, 0.03, 0.01, blend)
+          applyGoal('Neck', 0.01, lookYaw * 0.35, -0.03, blend)
+          applyGoal('Head', lookPitch * 0.5 - 0.02, lookYaw * 0.5 + 0.04, -0.05 + wave * 0.025, blend)
 
-          // Lower left arm relaxed
-          applyGoal('LeftShoulder', 0, 0, 0.04, blend)
-          applyGoal('LeftArm', 0.06, 0, -0.58 + breath * 0.02, blend)
-          applyGoal('LeftForeArm', -0.22, 0, -0.08, blend)
+          // Left arm relaxed naturally outside hip
+          applyGoal('LeftShoulder', 0, 0, 0.02, blend)
+          applyGoal('LeftArm', 0.02, 0, -0.34 + breath * 0.02, blend)
+          applyGoal('LeftForeArm', -0.10, 0, -0.04, blend)
           applyGoal('LeftHand', 0, 0, 0, blend)
 
-          // Raise right arm up to shoulder-high wave (character's right is -X; raising sideways uses +Z)
-          applyGoal('RightShoulder', 0, 0, -0.18, blend)
-          applyGoal('RightArm', -0.18, 0.12, 1.38 + wave * 0.06, blend)
-          applyGoal('RightForeArm', -0.25, 0, 1.05 + wave * 0.24, blend)
-          applyGoal('RightHand', 0, 0, wave * 0.22, blend)
+          // Right arm raised cleanly OUT and waving!
+          applyGoal('RightShoulder', 0, 0, -0.14, blend)
+          applyGoal('RightArm', -0.12, 0, -0.68 + wave * 0.06, blend)
+          applyGoal('RightForeArm', -0.22, 0, -1.25 + wave * 0.25, blend)
+          applyGoal('RightHand', 0, 0, -0.18 + wave * 0.22, blend)
         } else if (m === 'pensando') {
-          // Thoughtful pose: right hand gently near chin, left arm tucked, head tilted
-          const ponder = Math.sin(elapsed * 1.8)
-          applyGoal('Hips', 0, -0.06, sway * 0.01, blend)
-          applyGoal('Spine', 0.03, -0.03, 0.02, blend)
-          applyGoal('Spine1', 0.03 + breath * 0.012, -0.02, 0.02, blend)
-          applyGoal('Spine2', 0.03, 0, 0.02, blend)
-          applyGoal('Neck', 0.04, -0.04 + ponder * 0.03, 0.06, blend)
-          applyGoal('Head', 0.06 + ponder * 0.03, -0.08 + lookYaw * 0.35, 0.11, blend)
+          // Thoughtful pose: right hand neatly raised near chin, left arm across waist
+          const ponder = Math.sin(elapsed * 1.9)
+          applyGoal('Hips', 0, -0.05, sway * 0.012, blend)
+          applyGoal('Spine', 0.02, -0.02, 0.015, blend)
+          applyGoal('Spine1', 0.02 + breath * 0.012, -0.02, 0.02, blend)
+          applyGoal('Spine2', 0.02, 0, 0.015, blend)
+          applyGoal('Neck', 0.03, -0.04 + ponder * 0.025, 0.05, blend)
+          applyGoal('Head', 0.05 + ponder * 0.025, -0.08 + lookYaw * 0.35, 0.11, blend)
 
-          // Left arm lightly supporting across chest/waist
-          applyGoal('LeftShoulder', 0, 0, 0.03, blend)
-          applyGoal('LeftArm', -0.35, -0.25, -0.45, blend)
-          applyGoal('LeftForeArm', -0.55, -0.35, -0.55, blend)
-          applyGoal('LeftHand', 0.1, 0, -0.1, blend)
+          applyGoal('LeftShoulder', 0, 0, 0.02, blend)
+          applyGoal('LeftArm', -0.22, 0, -0.12, blend)
+          applyGoal('LeftForeArm', -0.45, 0, -0.95, blend)
+          applyGoal('LeftHand', 0.05, 0, -0.08, blend)
 
-          // Right arm bent forward & forearm up toward chin
-          applyGoal('RightShoulder', 0, 0, -0.1, blend)
-          applyGoal('RightArm', -0.78, 0.28, 0.32, blend)
-          applyGoal('RightForeArm', -0.95, -0.12, 0.55 + ponder * 0.04, blend)
-          applyGoal('RightHand', -0.25, 0.15, 0.12, blend)
+          applyGoal('RightShoulder', 0, 0, -0.06, blend)
+          applyGoal('RightArm', -0.68, 0.15, 0.12, blend)
+          applyGoal('RightForeArm', -1.05, -0.10, 0.55 + ponder * 0.04, blend)
+          applyGoal('RightHand', -0.20, 0.10, 0.10, blend)
         } else if (m === 'hablando') {
-          // Expressive talking gestures + nodding!
-          const g1 = Math.sin(elapsed * 4.5)
-          const g2 = Math.cos(elapsed * 3.7)
-          applyGoal('Hips', 0, sway * 0.04, sway * 0.012, blend)
-          applyGoal('Spine', 0.02, sway * 0.02, 0, blend)
-          applyGoal('Spine1', 0.02 + breath * 0.015, g1 * 0.025, 0, blend)
-          applyGoal('Spine2', 0.02, g2 * 0.03, 0, blend)
+          // Expressive executive talking gestures + gentle nodding!
+          const g1 = Math.sin(elapsed * 4.8)
+          const g2 = Math.cos(elapsed * 3.9)
+          applyGoal('Hips', 0, sway * 0.045, sway * 0.015, blend)
+          applyGoal('Spine', 0.01, sway * 0.02, 0, blend)
+          applyGoal('Spine1', 0.015 + breath * 0.015, g1 * 0.025, 0, blend)
+          applyGoal('Spine2', 0.01, g2 * 0.03, 0, blend)
           applyGoal('Neck', 0.01 + g1 * 0.025, lookYaw * 0.4, g2 * 0.03, blend)
-          applyGoal('Head', lookPitch * 0.4 + g1 * 0.055, lookYaw * 0.5 + g2 * 0.05, g2 * 0.04, blend)
+          applyGoal('Head', lookPitch * 0.45 + g1 * 0.05, lookYaw * 0.5 + g2 * 0.045, g2 * 0.035, blend)
 
-          // Alternating friendly hand gestures
-          applyGoal('LeftShoulder', 0, 0, 0.05, blend)
-          applyGoal('LeftArm', -0.32 + g2 * 0.08, -0.12, -0.45 + g1 * 0.08, blend)
-          applyGoal('LeftForeArm', -0.68 + g1 * 0.16, -0.15, -0.28 + g2 * 0.12, blend)
-          applyGoal('LeftHand', g1 * 0.14, 0, -0.08 + g2 * 0.1, blend)
+          applyGoal('LeftShoulder', 0, 0, 0.03, blend)
+          applyGoal('LeftArm', -0.28 + g2 * 0.07, 0, -0.20 + g1 * 0.08, blend)
+          applyGoal('LeftForeArm', -0.65 + g1 * 0.16, 0, -0.18 + g2 * 0.12, blend)
+          applyGoal('LeftHand', g1 * 0.14, 0, g2 * 0.1, blend)
 
-          applyGoal('RightShoulder', 0, 0, -0.05, blend)
-          applyGoal('RightArm', -0.36 + g1 * 0.09, 0.14, 0.46 + g2 * 0.09, blend)
-          applyGoal('RightForeArm', -0.72 + g2 * 0.18, 0.15, 0.30 + g1 * 0.12, blend)
-          applyGoal('RightHand', g2 * 0.14, 0, 0.08 + g1 * 0.1, blend)
+          applyGoal('RightShoulder', 0, 0, -0.03, blend)
+          applyGoal('RightArm', -0.32 + g1 * 0.08, 0, 0.22 + g2 * 0.08, blend)
+          applyGoal('RightForeArm', -0.70 + g2 * 0.18, 0, 0.18 + g1 * 0.12, blend)
+          applyGoal('RightHand', g2 * 0.14, 0, g1 * 0.1, blend)
         } else {
-          // Relaxed executive idle (en espera): arms comfortably lowered at sides + breathing
-          applyGoal('Hips', 0, sway * 0.03, sway * 0.012, blend)
-          applyGoal('Spine', 0, sway * 0.015, -sway * 0.008, blend)
+          // Relaxed natural standing idle: arms outside hips, gentle breathing & sway
+          applyGoal('Hips', 0, sway * 0.04, sway * 0.015, blend)
+          applyGoal('Spine', 0, sway * 0.02, -sway * 0.01, blend)
           applyGoal('Spine1', breath * 0.018, 0, 0, blend)
           applyGoal('Spine2', breath * 0.016, 0, 0, blend)
           applyGoal('Neck', lookPitch * 0.35, lookYaw * 0.35, 0, blend)
-          applyGoal('Head', lookPitch * 0.55 + breath * 0.015, lookYaw * 0.55, sway * 0.025, blend)
+          applyGoal('Head', lookPitch * 0.55 + breath * 0.015, lookYaw * 0.55, sway * 0.03, blend)
 
-          applyGoal('LeftShoulder', 0, 0, 0.04 + breath * 0.015, blend)
-          applyGoal('LeftArm', 0.06, 0, -0.58 + breath * 0.02, blend)
-          applyGoal('LeftForeArm', -0.20, 0, -0.05, blend)
+          applyGoal('LeftShoulder', 0, 0, 0.02 + breath * 0.015, blend)
+          applyGoal('LeftArm', 0.02, 0, -0.36 + breath * 0.025, blend)
+          applyGoal('LeftForeArm', -0.12, 0, 0.04, blend)
           applyGoal('LeftHand', 0, 0, 0, blend)
 
-          applyGoal('RightShoulder', 0, 0, -0.04 - breath * 0.015, blend)
-          applyGoal('RightArm', 0.06, 0, 0.58 - breath * 0.02, blend)
-          applyGoal('RightForeArm', -0.20, 0, 0.05, blend)
+          applyGoal('RightShoulder', 0, 0, -0.02 - breath * 0.015, blend)
+          applyGoal('RightArm', 0.02, 0, 0.36 - breath * 0.025, blend)
+          applyGoal('RightForeArm', -0.12, 0, -0.04, blend)
           applyGoal('RightHand', 0, 0, 0, blend)
         }
       }
@@ -412,7 +399,7 @@ export default function Bacita3DViewer({
     <div
       ref={containerRef}
       className={`w-full h-full select-none ${className}`}
-      aria-label="Bacita 3D animada"
+      aria-label="Bacita animada"
     />
   )
 }
