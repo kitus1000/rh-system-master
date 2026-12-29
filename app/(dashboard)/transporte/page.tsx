@@ -14,6 +14,7 @@ import autoTable from 'jspdf-autotable'
 import PasesMedicosTab from './PasesMedicosTab'
 import SobrecupoModal from './SobrecupoModal'
 import MurosYUsuariosTab from './MurosYUsuariosTab'
+import BacitaWhatsAppTab from './BacitaWhatsAppTab'
 
 interface Viaje {
     id_viaje: string
@@ -49,8 +50,8 @@ export default function TransporteDashboard() {
     const [loading, setLoading] = useState(true)
     const [logoBase64, setLogoBase64] = useState<string | null>(null)
     
-    // Tab switching: 'viajes' | 'solicitudes' | 'pases' | 'muros'
-    const [adminTab, setAdminTab] = useState<'viajes' | 'solicitudes' | 'pases' | 'muros'>('viajes')
+    // Tab switching: 'viajes' | 'solicitudes' | 'pases' | 'muros' | 'bacita_wa'
+    const [adminTab, setAdminTab] = useState<'viajes' | 'solicitudes' | 'pases' | 'muros' | 'bacita_wa'>('viajes')
     const [pasesMedicos, setPasesMedicos] = useState<any[]>([])
     const [loadingPases, setLoadingPases] = useState(false)
 
@@ -82,6 +83,7 @@ export default function TransporteDashboard() {
     const [hora, setHora] = useState('')
     const [capacidad, setCapacidad] = useState('37')
     const [numCamionetas, setNumCamionetas] = useState('1')
+    const [choferViaje, setChoferViaje] = useState('')
 
     // Modal Asignar Estado
     const [selectedSol, setSelectedSol] = useState<Solicitud | null>(null)
@@ -235,19 +237,28 @@ export default function TransporteDashboard() {
                 return
             }
         } else {
-            const { error } = await supabase.from('transporte_personal_viajes').insert([{
+            const finalCapacidad = tipo === 'Avioneta' ? 4 : parseInt(capacidad)
+            const { data: insertedTrip, error } = await supabase.from('transporte_personal_viajes').insert([{
                 tipo_vehiculo: tipo,
                 nombre_ruta: ruta,
                 fecha,
                 hora,
-                capacidad_total: parseInt(capacidad),
+                capacidad_total: finalCapacidad,
                 estado: 'Programado'
-            }])
+            }]).select('id_viaje').single()
             if (error) {
                 console.error(error)
                 alert('Error al crear el viaje.')
                 return
             }
+            if (insertedTrip?.id_viaje && choferViaje.trim()) {
+                await supabase
+                    .from('transporte_personal_viajes')
+                    .update({ chofer_nombre: choferViaje.trim() })
+                    .eq('id_viaje', insertedTrip.id_viaje)
+                    .then(() => {})
+            }
+            setChoferViaje('')
         }
 
         setShowForm(false)
@@ -423,7 +434,7 @@ export default function TransporteDashboard() {
                 nombre_ruta: editRuta,
                 fecha: editFecha,
                 hora: editHora,
-                capacidad_total: parseInt(editCapacidad)
+                capacidad_total: editTipo === 'Avioneta' ? 4 : parseInt(editCapacidad)
             })
             .eq('id_viaje', editingViaje.id_viaje)
 
@@ -537,14 +548,14 @@ export default function TransporteDashboard() {
         if (!viajeDetails) return
 
         const formattedDate = new Date(viajeDetails.fecha + 'T12:00:00').toLocaleDateString()
-        const text = `Hola *${sol.nombre_completo}*, tu viaje de *${viajeDetails.nombre_ruta}* ha sido confirmado.
+        const text = `¡Hola *${sol.nombre_completo}*! 😊 Soy *Bacita* de Grupo Bacís. Tu viaje de *${viajeDetails.nombre_ruta}* ya está *AUTORIZADO* ✅.
 🗓️ *Fecha:* ${formattedDate}
 ⏰ *Hora:* ${viajeDetails.hora.substring(0, 5)} Hrs
-🚌 *Vehículo:* ${viajeDetails.tipo_vehiculo} (Asiento #${sol.numero_asiento})
-👤 *Chofer:* ${sol.chofer_nombre || 'Por confirmar'}
+🚌 *Unidad:* ${viajeDetails.tipo_vehiculo}
+👤 *Chofer / Piloto:* ${sol.chofer_nombre || (viajeDetails as any).chofer_nombre || 'Por confirmar'}
 
-🔑 *Tu clave de acceso es:* ${sol.clave_confirmacion}
-Puedes descargar tu pase de abordaje en:
+🔑 *Tu folio / clave:* ${sol.clave_confirmacion}
+Puedes consultar tu pase en:
 ${window.location.origin}/reservar-viaje`
 
         const waUrl = `https://api.whatsapp.com/send?phone=52${sol.celular_whatsapp}&text=${encodeURIComponent(text)}`
@@ -874,6 +885,16 @@ Te recordamos amablemente que por tu seguridad, los únicos vehículos autorizad
                     <Users className="w-4 h-4 text-red-600" />
                     <span>Muros, Usuarios y Avionetas</span>
                 </button>
+                <button
+                    onClick={() => setAdminTab('bacita_wa')}
+                    className={`py-2 px-4 text-sm font-black border-b-2 transition-all uppercase tracking-wider whitespace-nowrap flex items-center gap-2
+                        ${adminTab === 'bacita_wa'
+                            ? 'border-amber-600 text-amber-600'
+                            : 'border-transparent text-zinc-500 hover:text-black'}`}
+                >
+                    <Send className="w-4 h-4 text-amber-600" />
+                    <span>Bacita WhatsApp & IA</span>
+                </button>
             </div>
 
             {showForm && (
@@ -885,14 +906,14 @@ Te recordamos amablemente que por tu seguridad, los únicos vehículos autorizad
                             <select value={tipo} onChange={e => {
                                 setTipo(e.target.value)
                                 if(e.target.value === 'Autobús') setCapacidad('37')
-                                if(e.target.value === 'Avioneta') setCapacidad('8')
+                                if(e.target.value === 'Avioneta') setCapacidad('4')
                                 if(e.target.value === 'Camioneta') setCapacidad('4')
                                 if(e.target.value === 'Combi') setCapacidad('20')
                                 if(e.target.value === 'Alterna') setCapacidad('8')
                             }} className="w-full mt-1 p-3 border border-zinc-200 rounded-lg text-sm bg-zinc-50 font-bold">
                                 <option value="Autobús">Autobús (37 lgs)</option>
                                 <option value="Combi">Combi (20 lgs)</option>
-                                <option value="Avioneta">Avioneta (8 lgs)</option>
+                                <option value="Avioneta">Avioneta (4 lgs)</option>
                                 <option value="Camioneta">Camioneta (4 lgs)</option>
                                 <option value="Alterna">Alterna (Contratistas / Particular)</option>
                             </select>
@@ -908,6 +929,10 @@ Te recordamos amablemente que por tu seguridad, los únicos vehículos autorizad
                         <div>
                             <label className="text-xs font-bold text-zinc-500 uppercase">Hora Salida</label>
                             <input type="time" value={hora} onChange={e => setHora(e.target.value)} className="w-full mt-1 p-3 border border-zinc-200 rounded-lg text-sm bg-zinc-50" />
+                        </div>
+                        <div>
+                            <label className="text-xs font-bold text-zinc-500 uppercase">Chofer / Piloto (Opcional)</label>
+                            <input type="text" value={choferViaje} onChange={e => setChoferViaje(e.target.value)} placeholder="Ej. Pedro Ramírez" className="w-full mt-1 p-3 border border-zinc-200 rounded-lg text-sm bg-zinc-50 font-bold" />
                         </div>
                         {tipo === 'Camioneta' && (
                             <div>
@@ -1532,6 +1557,15 @@ Te recordamos amablemente que por tu seguridad, los únicos vehículos autorizad
                             solicitudes={solicitudes}
                         />
                     )}
+
+                    {/* TAB BACITA WHATSAPP & IA */}
+                    {adminTab === 'bacita_wa' && (
+                        <BacitaWhatsAppTab
+                            viajes={viajes}
+                            solicitudes={solicitudes}
+                            onRefreshAll={loadData}
+                        />
+                    )}
                 </>
             )}
 
@@ -1656,7 +1690,7 @@ Te recordamos amablemente que por tu seguridad, los únicos vehículos autorizad
                                         setEditTipo(e.target.value)
                                         if(e.target.value === 'Autobús') setEditCapacidad('37')
                                         if(e.target.value === 'Combi') setEditCapacidad('14')
-                                        if(e.target.value === 'Avioneta') setEditCapacidad('8')
+                                        if(e.target.value === 'Avioneta') setEditCapacidad('4')
                                         if(e.target.value === 'Camioneta') setEditCapacidad('4')
                                         if(e.target.value === 'Alterna') setEditCapacidad('8')
                                     }} 
@@ -1664,7 +1698,7 @@ Te recordamos amablemente que por tu seguridad, los únicos vehículos autorizad
                                 >
                                     <option value="Autobús">Autobús (37 lgs)</option>
                                     <option value="Combi">Combi (14 lgs)</option>
-                                    <option value="Avioneta">Avioneta (8 lgs)</option>
+                                    <option value="Avioneta">Avioneta (4 lgs)</option>
                                     <option value="Camioneta">Camioneta (4 lgs)</option>
                                     <option value="Alterna">Alterna (Contratistas / Particular)</option>
                                 </select>

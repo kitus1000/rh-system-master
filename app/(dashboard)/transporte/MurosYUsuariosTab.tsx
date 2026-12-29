@@ -58,7 +58,7 @@ export default function MurosYUsuariosTab({ viajes, adminName = 'Administrador T
   // Usuarios filters
   const [userSearch, setUserSearch] = useState('')
   const [userStatusFilter, setUserStatusFilter] = useState<'TODOS' | 'Pendiente' | 'Activo' | 'Suspendido'>('TODOS')
-  const [userAccessFilter, setUserAccessFilter] = useState<'TODOS' | 'Camion' | 'Avioneta'>('TODOS')
+  const [userAccessFilter, setUserAccessFilter] = useState<'TODOS' | 'Camion' | 'Camioneta' | 'Avioneta'>('TODOS')
   const [notifyingId, setNotifyingId] = useState<string | null>(null)
   const [pinModalUser, setPinModalUser] = useState<any | null>(null)
   const [newPinValue, setNewPinValue] = useState('')
@@ -96,7 +96,7 @@ export default function MurosYUsuariosTab({ viajes, adminName = 'Administrador T
     setDbError('')
     try {
       const [uRes, pRes, cRes, aRes, iRes] = await Promise.all([
-        supabase.from('viajes_usuarios').select('id_usuario, nombre_completo, departamento, telefono, email, tipo_acceso, estatus, tema_chat, autorizado_por, autorizado_el, ultimo_acceso, creado_el').order('creado_el', { ascending: false }),
+        supabase.from('viajes_usuarios').select('*').order('creado_el', { ascending: false }),
         supabase.from('viajes_muro_publicaciones').select('*').order('fijado', { ascending: false }).order('creado_el', { ascending: false }),
         supabase.from('viajes_chats_temporales').select('*').order('creado_el', { ascending: false }),
         supabase.from('viajes_accesos_especiales').select('*').order('creado_el', { ascending: false }),
@@ -163,7 +163,7 @@ export default function MurosYUsuariosTab({ viajes, adminName = 'Administrador T
   }
 
   // --- USER AUTHORIZATION ---
-  const handleAutorizarUsuario = async (u: any, nuevoAcceso: 'Camion' | 'Avioneta') => {
+  const handleAutorizarUsuario = async (u: any, nuevoAcceso: 'Camion' | 'Camioneta' | 'Avioneta') => {
     setNotifyingId(u.id_usuario)
     try {
       const { error } = await supabase
@@ -208,12 +208,21 @@ export default function MurosYUsuariosTab({ viajes, adminName = 'Administrador T
     }
   }
 
-  const handleToggleAccess = async (u: any, nuevoAcceso: 'Camion' | 'Avioneta') => {
+  const handleToggleAccess = async (u: any, nuevoAcceso: 'Camion' | 'Camioneta' | 'Avioneta') => {
     const { error } = await supabase
       .from('viajes_usuarios')
       .update({ tipo_acceso: nuevoAcceso })
       .eq('id_usuario', u.id_usuario)
     if (error) alert(error.message)
+    else fetchAll()
+  }
+
+  const handleToggleGenero = async (u: any, genero: 'Femenino' | 'Masculino') => {
+    const { error } = await supabase
+      .from('viajes_usuarios')
+      .update({ genero })
+      .eq('id_usuario', u.id_usuario)
+    if (error) alert('Ejecuta SQL_BACITA_WHATSAPP_FASE1_3.sql para guardar género: ' + error.message)
     else fetchAll()
   }
 
@@ -554,8 +563,9 @@ export default function MurosYUsuariosTab({ viajes, adminName = 'Administrador T
                   onChange={(e) => setUserAccessFilter(e.target.value as any)}
                   className="py-2 px-3 text-xs font-bold border border-zinc-200 rounded-xl bg-zinc-50"
                 >
-                  <option value="TODOS">Camión y Avioneta</option>
+                  <option value="TODOS">Camión, Camioneta y Avioneta</option>
                   <option value="Camion">Solo Camión</option>
+                  <option value="Camioneta">Camioneta</option>
                   <option value="Avioneta">Usuario Avioneta</option>
                 </select>
               </div>
@@ -593,7 +603,23 @@ export default function MurosYUsuariosTab({ viajes, adminName = 'Administrador T
                             <tr key={u.id_usuario} className="hover:bg-zinc-50/80">
                               <td className="p-3.5">
                                 <p className="font-black text-zinc-900">{u.nombre_completo}</p>
-                                <p className="text-[11px] text-zinc-500">{u.departamento}</p>
+                                <div className="flex items-center gap-1.5 mt-0.5">
+                                  <span className="text-[11px] text-zinc-500">{u.departamento}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleGenero(u, u.genero === 'Femenino' ? 'Masculino' : 'Femenino')}
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-black border ${
+                                      u.genero === 'Femenino'
+                                        ? 'bg-pink-50 border-pink-200 text-pink-700'
+                                        : u.genero === 'Masculino'
+                                        ? 'bg-blue-50 border-blue-200 text-blue-700'
+                                        : 'bg-zinc-50 border-zinc-200 text-zinc-400'
+                                    }`}
+                                    title="Clic para cambiar género (para acomodo inteligente Bacita)"
+                                  >
+                                    {u.genero === 'Femenino' ? '♀ Mujer' : u.genero === 'Masculino' ? '♂ Hombre' : 'Género?'}
+                                  </button>
+                                </div>
                               </td>
                               <td className="p-3.5 font-mono text-[11px]">
                                 <p className="font-bold text-zinc-800">{u.telefono}</p>
@@ -617,7 +643,7 @@ export default function MurosYUsuariosTab({ viajes, adminName = 'Administrador T
                                   <button
                                     type="button"
                                     onClick={() => handleToggleAccess(u, 'Camion')}
-                                    className={`px-2.5 py-1 text-[10px] font-black flex items-center gap-1 ${
+                                    className={`px-2 py-1 text-[10px] font-black flex items-center gap-1 ${
                                       u.tipo_acceso === 'Camion' ? 'bg-indigo-600 text-white' : 'bg-white text-zinc-500'
                                     }`}
                                   >
@@ -625,8 +651,17 @@ export default function MurosYUsuariosTab({ viajes, adminName = 'Administrador T
                                   </button>
                                   <button
                                     type="button"
+                                    onClick={() => handleToggleAccess(u, 'Camioneta')}
+                                    className={`px-2 py-1 text-[10px] font-black flex items-center gap-1 ${
+                                      u.tipo_acceso === 'Camioneta' ? 'bg-amber-500 text-black' : 'bg-white text-zinc-500'
+                                    }`}
+                                  >
+                                    <Car className="w-3 h-3" /> Camioneta
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => handleToggleAccess(u, 'Avioneta')}
-                                    className={`px-2.5 py-1 text-[10px] font-black flex items-center gap-1 ${
+                                    className={`px-2 py-1 text-[10px] font-black flex items-center gap-1 ${
                                       u.tipo_acceso === 'Avioneta' ? 'bg-sky-600 text-white' : 'bg-white text-zinc-500'
                                     }`}
                                   >

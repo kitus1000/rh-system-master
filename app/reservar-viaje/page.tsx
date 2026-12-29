@@ -69,6 +69,8 @@ export default function ReservarViajePortal() {
     departamento: '',
     telefono: '',
     email: '',
+    genero: 'Femenino',
+    notas_asiento: '',
     pin: '',
   })
 
@@ -284,7 +286,7 @@ export default function ReservarViajePortal() {
         return
       }
       setAuthSuccess(data.message || 'Perfil registrado. Espera autorización del administrador.')
-      setRegForm({ nombre_completo: '', departamento: '', telefono: '', email: '', pin: '' })
+      setRegForm({ nombre_completo: '', departamento: '', telefono: '', email: '', genero: 'Femenino', notas_asiento: '', pin: '' })
     } catch (err: any) {
       setAuthError(`Error de conexión: ${err?.message || 'intenta nuevamente.'}`)
     } finally {
@@ -575,8 +577,8 @@ export default function ReservarViajePortal() {
               </div>
             </div>
             <div className="text-right">
-              <span className="text-[10px] uppercase text-slate-400 block">Asiento</span>
-              <span className="text-2xl font-black text-amber-400">{passToPrint.numero_asiento || 'S/A'}</span>
+              <span className="text-[10px] uppercase text-slate-400 block">Estatus</span>
+              <span className="text-sm font-black text-emerald-400 uppercase tracking-wide">AUTORIZADO</span>
             </div>
           </div>
 
@@ -812,6 +814,24 @@ export default function ReservarViajePortal() {
                       onChange={(e) => setRegForm({ ...regForm, email: e.target.value })}
                       className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
                     />
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={regForm.genero}
+                        onChange={(e) => setRegForm({ ...regForm, genero: e.target.value })}
+                        className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                      >
+                        <option value="Femenino">Género: Femenino</option>
+                        <option value="Masculino">Género: Masculino</option>
+                        <option value="No especificado">Prefiero no decir</option>
+                      </select>
+                      <input
+                        type="text"
+                        placeholder="Nota (ej. mareo atrás)"
+                        value={regForm.notas_asiento}
+                        onChange={(e) => setRegForm({ ...regForm, notas_asiento: e.target.value })}
+                        className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                      />
+                    </div>
                     <input
                       type="password"
                       required
@@ -1034,7 +1054,7 @@ export default function ReservarViajePortal() {
                               onClick={() => setPassToPrint(ticket)}
                               className="px-3 py-1.5 rounded-xl bg-white text-slate-900 text-[11px] font-black flex items-center gap-1"
                             >
-                              <Ticket className="w-3.5 h-3.5" /> Ver Boleto (Asiento {ticket.numero_asiento})
+                              <Ticket className="w-3.5 h-3.5" /> Ver Pase Autorizado
                             </button>
                           ) : (
                             <button
@@ -1120,7 +1140,7 @@ export default function ReservarViajePortal() {
                                 onClick={() => setPassToPrint(myTicket)}
                                 className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[10px] font-black flex items-center gap-1"
                               >
-                                <Ticket className="w-3 h-3" /> Boleto #{myTicket.numero_asiento}
+                                <Ticket className="w-3 h-3" /> Viaje Autorizado
                               </button>
                             ) : (
                               <button
@@ -1354,8 +1374,8 @@ export default function ReservarViajePortal() {
                         </div>
                         {isAssigned && (
                           <div className={`px-3 py-1.5 rounded-2xl text-center border ${theme.cardBg} ${theme.border}`}>
-                            <span className={`text-[9px] block ${theme.muted}`}>Asiento</span>
-                            <span className="text-lg font-black text-amber-400">{sol.numero_asiento || 'S/A'}</span>
+                            <span className={`text-[9px] block ${theme.muted}`}>Estatus</span>
+                            <span className="text-xs font-black text-emerald-400">AUTORIZADO</span>
                           </div>
                         )}
                       </div>
@@ -1500,13 +1520,13 @@ export default function ReservarViajePortal() {
               {myTicketByViaje.get(activeChat.id_viaje) && (
                 <div className="bg-emerald-600/20 border border-emerald-500/40 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
                   <span className="text-xs font-black text-emerald-300 flex items-center gap-1.5">
-                    <Armchair className="w-4 h-4" /> Tu boleto: Asiento #{myTicketByViaje.get(activeChat.id_viaje).numero_asiento}
+                    <Armchair className="w-4 h-4" /> Tu viaje está AUTORIZADO ✅
                   </span>
                   <button
                     onClick={() => setPassToPrint(myTicketByViaje.get(activeChat.id_viaje))}
                     className="px-3 py-1 rounded-lg bg-emerald-500 text-black text-[10px] font-black"
                   >
-                    Abrir Boleto
+                    Abrir Pase
                   </button>
                 </div>
               )}

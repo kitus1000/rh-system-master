@@ -25,6 +25,8 @@ function toPublicUser(u: any) {
     tipo_acceso: u.tipo_acceso,
     estatus: u.estatus,
     tema_chat: u.tema_chat || 'bacis-oscuro',
+    genero: u.genero || 'No especificado',
+    notas_asiento: u.notas_asiento || null,
     creado_el: u.creado_el,
   }
 }
@@ -45,6 +47,8 @@ export async function POST(req: Request) {
       const telefono = normalizePhone(body.telefono || '')
       const email = String(body.email || '').trim().toLowerCase() || null
       const pin = String(body.pin || '').trim()
+      const genero = String(body.genero || 'No especificado').trim() || 'No especificado'
+      const notas_asiento = String(body.notas_asiento || '').trim() || null
 
       if (!nombre || !departamento || telefono.length < 10 || pin.length < 4) {
         return NextResponse.json(
@@ -97,6 +101,15 @@ export async function POST(req: Request) {
 
       if (insertErr) {
         return NextResponse.json({ error: insertErr.message }, { status: 500 })
+      }
+
+      // Guardar género / notas opcionales si ya se ejecutó SQL_BACITA_WHATSAPP_FASE1_3.sql
+      if (inserted?.id_usuario && (genero !== 'No especificado' || notas_asiento)) {
+        await supabase
+          .from('viajes_usuarios')
+          .update({ genero, notas_asiento })
+          .eq('id_usuario', inserted.id_usuario)
+          .then(() => {})
       }
 
       return NextResponse.json({

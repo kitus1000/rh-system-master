@@ -6,15 +6,19 @@ export type TemaChatId =
   | 'cielo-avioneta'
   | 'claro-ejecutivo'
 
+export type TipoAccesoViaje = 'Camion' | 'Camioneta' | 'Avioneta'
+
 export interface ViajeUsuarioPublico {
   id_usuario: string
   nombre_completo: string
   departamento: string
   telefono: string
   email?: string | null
-  tipo_acceso: 'Camion' | 'Avioneta'
+  tipo_acceso: TipoAccesoViaje
   estatus: 'Pendiente' | 'Activo' | 'Suspendido'
   tema_chat: TemaChatId
+  genero?: string | null
+  notas_asiento?: string | null
   creado_el?: string
 }
 
@@ -150,12 +154,14 @@ export function buildWhatsAppUrl(phone: string, text: string): string {
 
 export function buildActivationWhatsAppMessage(opts: {
   nombre: string
-  tipoAcceso: 'Camion' | 'Avioneta'
+  tipoAcceso: TipoAccesoViaje
   portalUrl: string
 }): string {
   const accesoLabel =
     opts.tipoAcceso === 'Avioneta'
       ? 'Avioneta, Autobús y Camioneta'
+      : opts.tipoAcceso === 'Camioneta'
+      ? 'Camioneta y Autobús'
       : 'Autobús y Camioneta'
   return [
     `Hola ${opts.nombre} 👋`,

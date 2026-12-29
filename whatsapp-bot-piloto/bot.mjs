@@ -26,6 +26,7 @@ const CONFIG_PATH = path.join(__dirname, 'contactos_autorizados.json')
 const AUTH_DIR = path.join(__dirname, 'sesion_whatsapp')
 const QR_PNG_PATH = path.join(__dirname, 'qr_actual.png')
 const PORT = Number(process.env.PORT || 3099)
+const BACITA_API_URL = process.env.BACITA_API_URL || ''
 
 dotenv.config({ path: ROOT_ENV })
 dotenv.config()
@@ -160,7 +161,24 @@ async function startWhatsAppSocket() {
           const senderPhone = cleanPhoneDigits(msg.key.remoteJidAlt || remoteJid)
           console.log(`📩 [${senderPhone}] -> ${text}`)
 
-          const result = await processMedicalMessage(supabase, senderPhone, text, CONFIG_PATH)
+          // 1. Si hay URL del portal desplegado (Vercel), delegar primero a Bacita (Viajes + Médico unificado)
+          let result = null
+          if (BACITA_API_URL) {
+            try {
+              const r = await fetch(`${BACITA_API_URL.replace(/\/$/, '')}/api/whatsapp/simular`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ phone: senderPhone, text }),
+              })
+              if (r.ok) result = await r.json()
+            } catch (e) {
+              console.warn('⚠️ Fallback a motor médico local:', e?.message || e)
+            }
+          }
+
+          if (!result) {
+            result = await processMedicalMessage(supabase, senderPhone, text, CONFIG_PATH)
+          }
 
           // Si el número no está registrado, guardar silencio total (NO contestar nada)
           if (result.ignored || !result.reply) {
@@ -205,6 +223,46 @@ setInterval(() => {
     startWhatsAppSocket()
   }
 }, 20000)
+
+// Cola anti-bloqueo de Bacita: procesa 1 mensaje pendiente de `viajes_whatsapp_outbox` cada 5.5s
+let processingOutbox = false
+setInterval(async () => {
+  if (processingOutbox || state.status !== 'CONECTADO' || !sock) return
+  processingOutbox = true
+  try {
+    const { data: pending } = await supabase
+      .from('viajes_whatsapp_outbox')
+      .select('*')
+      .eq('estatus', 'Pendiente')
+      .order('creado_el', { ascending: true })
+      .limit(1)
+
+    const job = pending?.[0]
+    if (!job) return
+
+    const digits = cleanPhoneDigits(job.telefono || '')
+    if (digits.length < 10) {
+      await supabase
+        .from('viajes_whatsapp_outbox')
+        .update({ estatus: 'Error', error_detalle: 'Teléfono inválido' })
+        .eq('id_outbox', job.id_outbox)
+      return
+    }
+
+    const jid = `${digits.startsWith('52') ? digits : '52' + digits}@s.whatsapp.net`
+    await sock.sendMessage(jid, { text: job.mensaje })
+    await supabase
+      .from('viajes_whatsapp_outbox')
+      .update({ estatus: 'Enviado', canal: 'render_qr', enviado_el: new Date().toISOString() })
+      .eq('id_outbox', job.id_outbox)
+
+    addLog('OUTBOX_BACITA', `${job.nombre_destino || digits} [${job.tipo_mensaje}]`, 'Envío automático', job.mensaje)
+  } catch (err) {
+    console.warn('⚠️ Error procesando cola Bacita outbox:', err?.message || err)
+  } finally {
+    processingOutbox = false
+  }
+}, 5500)
 
 function renderPanelHtml() {
   return `<!DOCTYPE html>

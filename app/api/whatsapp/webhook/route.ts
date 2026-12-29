@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { processServerWhatsAppMessage } from '@/utils/whatsappMedicalEngine'
+import { processBacitaTransporteWhatsApp } from '@/utils/bacitaTransporteEngine'
 
 // Verificación oficial de Meta WhatsApp Business Cloud API (GET)
 export async function GET(req: NextRequest) {
@@ -16,7 +17,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      service: 'Grupo Minero Bacís — Webhook WhatsApp Médico 24/7 (Vercel)',
+      service: 'Grupo Minero Bacís — Bacita WhatsApp (Viajes + Médico 24/7)',
       configured: Boolean(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID),
     },
     { status: 200 }
@@ -42,11 +43,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ status: 'ignored_empty' })
     }
 
-    const result = await processServerWhatsAppMessage(fromPhone, text)
+    // 1. Primero intenta Bacita Transporte (viajes, reservas, raites, pases médicos, acomodo IA, confirmaciones SÍ/NO)
+    const bacitaRes = await processBacitaTransporteWhatsApp(fromPhone, text)
 
-    // Si el celular NO está registrado en Usuarios (perfiles), silencio absoluto
-    if (result.ignored || !result.reply) {
-      return NextResponse.json({ status: 'silenced_unregistered', from: fromPhone })
+    let replyText = ''
+    let userNombre = 'Usuario'
+    let aiUsed = false
+
+    if (bacitaRes.handled && bacitaRes.reply) {
+      replyText = bacitaRes.reply
+      userNombre = bacitaRes.userProfile?.nombre || 'Bacita Viajes'
+      aiUsed = Boolean(bacitaRes.aiUsed)
+    } else {
+      // 2. Si es consulta médica clínica, continúa al motor médico existente
+      const medRes = await processServerWhatsAppMessage(fromPhone, text)
+      if (medRes.ignored || !medRes.reply) {
+        return NextResponse.json({ status: 'silenced_unregistered', from: fromPhone })
+      }
+      replyText = medRes.reply
+      userNombre = medRes.userProfile.nombre
+      aiUsed = medRes.aiUsed
     }
 
     const waToken = process.env.WHATSAPP_TOKEN
@@ -63,7 +79,7 @@ export async function POST(req: NextRequest) {
           messaging_product: 'whatsapp',
           to: fromPhone,
           type: 'text',
-          text: { body: result.reply },
+          text: { body: replyText },
         }),
       })
     }
@@ -71,8 +87,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       status: 'replied',
       to: fromPhone,
-      user: result.userProfile.nombre,
-      aiUsed: result.aiUsed,
+      user: userNombre,
+      engine: bacitaRes.handled ? 'bacita_transporte' : 'medico',
+      aiUsed,
     })
   } catch (err: any) {
     console.error('Error en /api/whatsapp/webhook:', err)
