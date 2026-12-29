@@ -140,7 +140,7 @@ function parseProgramarFallback(text, todayIso) {
     julio: '07', agosto: '08', septiembre: '09', octubre: '10', noviembre: '11', diciembre: '12',
   }
   const year = todayIso.slice(0, 4)
-  let fecha = todayIso
+  let fecha = ''
   const dMatch = lower.match(/(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)/)
   if (dMatch) {
     fecha = `${year}-${months[dMatch[2]]}-${String(parseInt(dMatch[1], 10)).padStart(2, '0')}`
@@ -148,6 +148,8 @@ function parseProgramarFallback(text, todayIso) {
     const dt = new Date(todayIso + 'T12:00:00')
     dt.setDate(dt.getDate() + 1)
     fecha = dt.toISOString().split('T')[0]
+  } else if (lower.includes('hoy')) {
+    fecha = todayIso
   }
 
   let ruta = 'Durango - Bacís'
@@ -258,7 +260,10 @@ export async function processBacitaTransporteLocal(supabase, senderPhoneRaw, tex
   const [{ data: rhAdmins }, { data: viajeUsers }, { data: perfiles }] = await Promise.all([
     supabase.from('viajes_rh_admins').select('*').eq('activo', true),
     supabase.from('viajes_usuarios').select('*'),
-    supabase.from('perfiles').select('id, nombre_completo, rol, telefono').not('telefono', 'is', null),
+    supabase
+      .from('perfiles')
+      .select('id, nombre_completo, rol, telefono_consultorio')
+      .not('telefono_consultorio', 'is', null),
   ])
 
   // Also check contactos_autorizados.json so existing RH/Admin phones on Render are recognized automatically
@@ -273,7 +278,9 @@ export async function processBacitaTransporteLocal(supabase, senderPhoneRaw, tex
   const rhMatch =
     (rhAdmins || []).find((r) => last10(r.telefono) === phone10) ||
     (perfiles || []).find(
-      (p) => last10(p.telefono) === phone10 && /admin|recursos|rh|transporte|jefe/i.test(String(p.rol || ''))
+      (p) =>
+        last10(p.telefono_consultorio) === phone10 &&
+        /admin|recursos|rh|transporte|jefe/i.test(String(p.rol || ''))
     ) ||
     localContactRh
 
@@ -470,7 +477,19 @@ Mensaje de RH: "${text.replace(/"/g, '\\"')}"`
       if (fb) rhIntent = fb
     }
 
-    if (rhIntent?.action === 'programar_viaje' && rhIntent.fecha) {
+    if (rhIntent?.action === 'programar_viaje') {
+      if (!rhIntent.fecha) {
+        const tipoAsk = String(rhIntent.tipo_vehiculo || '').toLowerCase().includes('avion')
+          ? 'vuelo de *Avioneta (4 lugares)* ✈️'
+          : String(rhIntent.tipo_vehiculo || '').toLowerCase().includes('camionet')
+          ? 'viaje en *Camioneta (4 lugares)* 🚐'
+          : 'viaje en *Autobús* 🚌'
+        return {
+          handled: true,
+          userProfile: { nombre: senderName, rol: 'RH_ADMIN', source: 'bacita_render' },
+          reply: `¡Claro que sí, ${senderFirst}! 😊 Con mucho gusto programo el ${tipoAsk}.\n\nSolo pásame por favor:\n• *Fecha y hora* (ej. 31 de diciembre a las 6:30 am)\n• *Ruta* (Durango → Bacís o Bacís → Durango)\n• *Chofer / Piloto* (opcional)\n\nY enseguida te mando el resumen para confirmar 🌟`,
+        }
+      }
       const tipo = String(rhIntent.tipo_vehiculo || '').toLowerCase().includes('avion')
         ? 'Avioneta'
         : String(rhIntent.tipo_vehiculo || '').toLowerCase().includes('camionet')

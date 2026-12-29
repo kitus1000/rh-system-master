@@ -203,14 +203,17 @@ export async function processBacitaTransporteWhatsApp(
   const [{ data: rhAdmins }, { data: viajeUsers }, { data: perfilesRh }] = await Promise.all([
     supabase.from('viajes_rh_admins').select('*').eq('activo', true),
     supabase.from('viajes_usuarios').select('*'),
-    supabase.from('perfiles').select('id, nombre_completo, rol, telefono').not('telefono', 'is', null),
+    supabase
+      .from('perfiles')
+      .select('id, nombre_completo, rol, telefono_consultorio')
+      .not('telefono_consultorio', 'is', null),
   ])
 
   const rhMatch =
     (rhAdmins || []).find((r: any) => phoneLast10(r.telefono) === last10) ||
     (perfilesRh || []).find(
       (p: any) =>
-        phoneLast10(p.telefono) === last10 &&
+        phoneLast10(p.telefono_consultorio) === last10 &&
         /admin|recursos|rh|transporte|jefe/i.test(String(p.rol || ''))
     )
 
@@ -575,10 +578,23 @@ Mensaje de RH:
 "${text.replace(/"/g, '\\"')}"`)
 
     // B1) Programar viaje (with 2-step confirmation)
-    if (rhIntent?.action === 'programar_viaje' && rhIntent.fecha && rhIntent.tipo_vehiculo) {
-      const tipo = String(rhIntent.tipo_vehiculo).toLowerCase().includes('avion')
+    if (rhIntent?.action === 'programar_viaje') {
+      if (!rhIntent.fecha) {
+        const tipoAsk = String(rhIntent.tipo_vehiculo || '').toLowerCase().includes('avion')
+          ? 'vuelo de *Avioneta (4 lugares)* ✈️'
+          : String(rhIntent.tipo_vehiculo || '').toLowerCase().includes('camionet')
+          ? 'viaje en *Camioneta (4 lugares)* 🚐'
+          : 'viaje en *Autobús* 🚌'
+        return {
+          handled: true,
+          aiUsed: true,
+          userProfile: { nombre: senderName, rol: 'RH_ADMIN', source: 'viajes_rh_admins' },
+          reply: `¡Claro que sí, ${senderFirst}! 😊 Con mucho gusto programo el ${tipoAsk}.\n\nSolo pásame por favor:\n• *Fecha y hora* (ej. 31 de diciembre a las 6:30 am)\n• *Ruta* (Durango → Bacís o Bacís → Durango)\n• *Chofer / Piloto* (opcional)\n\nY enseguida te mando el resumen para confirmar 🌟`,
+        }
+      }
+      const tipo = String(rhIntent.tipo_vehiculo || '').toLowerCase().includes('avion')
         ? 'Avioneta'
-        : String(rhIntent.tipo_vehiculo).toLowerCase().includes('camionet')
+        : String(rhIntent.tipo_vehiculo || '').toLowerCase().includes('camionet')
         ? 'Camioneta'
         : 'Autobús'
       const cap = tipo === 'Avioneta' ? 4 : tipo === 'Camioneta' ? 4 : Number(rhIntent.capacidad_total || 37)
@@ -1079,15 +1095,16 @@ Devuelve SOLO JSON válido:
       : `¡Hola ${senderFirst}! 😊 Soy *Bacita*. Estas son las próximas salidas disponibles para ti:\n\n${tripsListText}\n\nSi deseas apartar tu lugar en alguna, solo dime *"Quiero reservar..."* y con gusto le paso tu solicitud a RH 🌟`
 
   const { text: aiReply, aiUsed } = await callGeminiHumanText(
-    `Eres Bacita, asistente de transporte de Grupo Minero Bacís en WhatsApp.
+    `Eres Bacita, asistente de viajes y transporte de Grupo Minero Bacís en WhatsApp.
 Tu personalidad: MUY humana, cálida, cercana, amable y profesional (español mexicano natural, con emojis sutiles y respuestas claras y cortas).
 REGLAS ESTRICTAS:
-1. JAMÁS inventes viajes que no estén en la lista de abajo.
-2. JAMÁS menciones números de asiento al pasajero.
-3. Si el usuario tiene acceso "${tipoAcceso}" (no es Avioneta), NO menciones avionetas ni vuelos; si pregunta por vuelo dile con mucha amabilidad que debe hablar con RH para agendarlo.
-4. Invítalo cordialmente a decirte qué salida quiere para generarle su folio y pasárselo a RH.
+1. JAMÁS pidas "nombre completo del colaborador" ni "número de ficha" para programar un viaje/vuelo. Para programar un viaje de RH solo se pide: unidad (Avioneta 4 lugares / Autobús / Camioneta), ruta, fecha, hora y chofer/piloto opcional.
+2. JAMÁS inventes viajes que no estén en la lista de abajo.
+3. JAMÁS menciones números de asiento al pasajero.
+4. Si el usuario tiene acceso "${tipoAcceso}" (no es Avioneta) y NO es RH, NO menciones avionetas ni vuelos; si pregunta por vuelo dile con mucha amabilidad que debe hablar con RH para agendarlo.
+5. Si es RH Admin (${isRh}), recuérdale con naturalidad que puede programar vuelos/camiones, autorizar folios, poner raites, apartar pases médicos en silencio o acomodar lugares.
 
-Usuario: ${senderName} (Rol: ${isRh ? 'RH Admin' : tipoAcceso})
+Usuario: ${senderName} (Es RH: ${isRh}, Acceso: ${tipoAcceso})
 Viajes disponibles:
 ${tripsListText}
 
