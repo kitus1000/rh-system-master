@@ -18,6 +18,7 @@ import {
   processMedicalMessage,
   saveContactsConfig,
 } from './motor_medico.mjs'
+import { processBacitaTransporteLocal } from './motor_bacita_transporte.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -161,9 +162,23 @@ async function startWhatsAppSocket() {
           const senderPhone = cleanPhoneDigits(msg.key.remoteJidAlt || remoteJid)
           console.log(`📩 [${senderPhone}] -> ${text}`)
 
-          // 1. Si hay URL del portal desplegado (Vercel), delegar primero a Bacita (Viajes + Médico unificado)
+          // 1. Motor nativo de Bacita Transporte (funciona directo en Render sin depender de BACITA_API_URL)
           let result = null
-          if (BACITA_API_URL) {
+          try {
+            const bRes = await processBacitaTransporteLocal(supabase, senderPhone, text, CONFIG_PATH)
+            if (bRes && bRes.handled && bRes.reply) {
+              result = {
+                ignored: false,
+                reply: bRes.reply,
+                userProfile: bRes.userProfile || { nombre: 'Bacita Viajes', rol: 'VIAJES', source: 'bacita_render' },
+              }
+            }
+          } catch (e) {
+            console.warn('⚠️ Error en motor_bacita_transporte local:', e?.message || e)
+          }
+
+          // 2. Si hay BACITA_API_URL externa y no se atendió arriba, consultar API unificada
+          if (!result && BACITA_API_URL) {
             try {
               const r = await fetch(`${BACITA_API_URL.replace(/\/$/, '')}/api/whatsapp/simular`, {
                 method: 'POST',
@@ -176,6 +191,7 @@ async function startWhatsAppSocket() {
             }
           }
 
+          // 3. Si es consulta médica clínica, continúa al motor médico existente
           if (!result) {
             result = await processMedicalMessage(supabase, senderPhone, text, CONFIG_PATH)
           }

@@ -211,7 +211,7 @@ export async function processBacitaTransporteWhatsApp(
     (perfilesRh || []).find(
       (p: any) =>
         phoneLast10(p.telefono) === last10 &&
-        /admin|recursos|rh|transporte/i.test(String(p.rol || ''))
+        /admin|recursos|rh|transporte|jefe/i.test(String(p.rol || ''))
     )
 
   const isRh = Boolean(rhMatch)
@@ -586,7 +586,7 @@ Mensaje de RH:
         tipo_vehiculo: tipo,
         nombre_ruta: rhIntent.nombre_ruta || 'Durango - Bacís',
         fecha: rhIntent.fecha,
-        hora: rhIntent.hora || '07:00',
+        hora: String(rhIntent.hora || '07:00').replace('.', ':'),
         capacidad_total: cap,
         chofer_nombre: rhIntent.chofer_nombre || '',
       }
